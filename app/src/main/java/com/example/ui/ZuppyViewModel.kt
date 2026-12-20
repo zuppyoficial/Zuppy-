@@ -1,0 +1,1355 @@
+package com.example.ui
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AdminAuditLog
+import com.example.data.AdminCheckState
+import com.example.data.AdminCommentItem
+import com.example.data.AdminInvite
+import com.example.data.AdminPermission
+import com.example.data.AdminRole
+import com.example.data.AppNotification
+import com.example.data.ChatMessage
+import com.example.data.ChatThread
+import com.example.data.Comment
+import android.content.Context
+import com.example.data.DataRequest
+import com.example.data.DataRequestType
+import com.example.data.DefaultLegalDocuments
+import com.example.data.FollowEdge
+import com.example.data.LegalAcceptance
+import com.example.data.LegalDocId
+import com.example.data.LegalDocument
+import com.example.data.LegalDocumentVersion
+import com.example.data.LegalPolicyRules
+import com.example.data.LegalRepository
+import com.example.data.LocalConsentDraftStore
+import com.example.data.PlatformSettings
+import com.example.data.Post
+import com.example.data.Reel
+import com.example.data.SafetyReport
+import com.example.data.SavedCollection
+import com.example.data.Story
+import com.example.data.StoryView
+import com.example.data.UiState
+import com.example.data.UserPrivateInfo
+import com.example.data.UserProfile
+import com.example.data.UserSettings
+import com.example.data.VerificationBadgeType
+import com.example.data.VerificationEvidence
+import com.example.data.VerificationEvidenceDraft
+import com.example.data.VerificationHistoryEntry
+import com.example.data.VerificationRequest
+import com.example.data.buildVerifiedBadgeMap
+import com.example.data.ZuppyRepository
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ZuppyViewModel(
+    private val repository: ZuppyRepository,
+    val currentUser: FirebaseUser,
+    private val legalRepository: LegalRepository? = null
+) : ViewModel() {
+
+    val currentUserId: String = currentUser.uid
+
+    private val initialPrincipalVerified =
+        repository.isPrincipalAdminEmail(currentUser.email) && currentUser.isEmailVerified
+
+    private val initialPrincipalRole: AdminRole? = if (initialPrincipalVerified) {
+        AdminRole(
+            id = currentUserId,
+            uid = currentUserId,
+            displayName = (currentUser.displayName ?: "Admin Principal Zuppy").trim().take(80),
+            email = ZuppyRepository.normalizeEmail(currentUser.email),
+            avatarKey = "mascot",
+            role = "SUPER_ADMIN",
+            status = "ACTIVE",
+            permissions = AdminPermission.allKeys,
+            addedBy = currentUserId
+        )
+    } else null
+
+    private val _currentAdminRole = MutableStateFlow(initialPrincipalRole)
+    val currentAdminRole: StateFlow<AdminRole?> = _currentAdminRole.asStateFlow()
+
+    private val _isAdmin = MutableStateFlow(initialPrincipalVerified)
+    val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
+
+    private val _adminCheckState = MutableStateFlow(
+        if (initialPrincipalVerified) AdminCheckState.AUTHORIZED else AdminCheckState.CHECKING
+    )
+    val adminCheckState: StateFlow<AdminCheckState> = _adminCheckState.asStateFlow()
+
+    private val _pendingAdminInvite = MutableStateFlow<AdminInvite?>(null)
+    val pendingAdminInvite: StateFlow<AdminInvite?> = _pendingAdminInvite.asStateFlow()
+
+    private val _suspendedAdminRole = MutableStateFlow<AdminRole?>(null)
+    val suspendedAdminRole: StateFlow<AdminRole?> = _suspendedAdminRole.asStateFlow()
+
+    private val _adminCommentsState = MutableStateFlow<UiState<List<AdminCommentItem>>>(UiState.Success(emptyList()))
+    val adminCommentsState: StateFlow<UiState<List<AdminCommentItem>>> = _adminCommentsState.asStateFlow()
+
+    private val _adminUserEmails = MutableStateFlow<Map<String, String>>(emptyMap())
+    val adminUserEmails: StateFlow<Map<String, String>> = _adminUserEmails.asStateFlow()
+
+    val platformSettingsState: StateFlow<PlatformSettings> =
+        repository.observePlatformSettings()
+            .flowOn(Dispatchers.Default)
+            .catch { emit(PlatformSettings()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlatformSettings())
+
+    private val _feedback = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val feedback: SharedFlow<String> = _feedback.asSharedFlow()
+
+    private val _likedPostIds = MutableStateFlow<Set<String>>(emptySet())
+    val likedPostIds: StateFlow<Set<String>> = _likedPostIds.asStateFlow()
+    private val checkedLikePostIds = mutableSetOf<String>()
+
+    private val _likedReelIds = MutableStateFlow<Set<String>>(emptySet())
+    val likedReelIds: StateFlow<Set<String>> = _likedReelIds.asStateFlow()
+
+    private val _activeChat = MutableStateFlow<ChatThread?>(null)
+    val activeChat: StateFlow<ChatThread?> = _activeChat.asStateFlow()
+
+    private val _selectedProfileUid = MutableStateFlow<String?>(null)
+    val selectedProfileUid: StateFlow<String?> = _selectedProfileUid.asStateFlow()
+
+    val usersState: StateFlow<UiState<List<UserProfile>>> =
+        repository.observeUsers(currentUserId).toUiState("users")
+
+    val privateInfoState: StateFlow<UiState<UserPrivateInfo?>> =
+        repository.observePrivateInfo(currentUserId).toUiState("privateInfo")
+
+    val followsState: StateFlow<UiState<List<FollowEdge>>> =
+        repository.observeFollows(currentUserId).toUiState("follows")
+
+    val feedPostsState: StateFlow<UiState<List<Post>>> =
+        repository.observeFeedPosts(currentUserId).toUiState("feedPosts")
+
+    val storiesState: StateFlow<UiState<List<Story>>> =
+        repository.observeStories(currentUserId).toUiState("stories")
+
+    val reelsState: StateFlow<UiState<List<Reel>>> =
+        repository.observeReels(currentUserId).toUiState("reels")
+
+    val chatsState: StateFlow<UiState<List<ChatThread>>> =
+        repository.observeChats(currentUserId).toUiState("chats")
+
+    val notificationsState: StateFlow<UiState<List<AppNotification>>> =
+        repository.observeNotifications(currentUserId).toUiState("notifications")
+
+    val activeMessagesState: StateFlow<UiState<List<ChatMessage>>> =
+        _activeChat.flatMapLatest { thread ->
+            if (thread == null) flowOf(emptyList())
+            else repository.observeMessages(thread.id, currentUserId)
+        }.toUiState("messages")
+
+    val adminReportsState: StateFlow<UiState<List<SafetyReport>>> =
+        _currentAdminRole
+            .map { it?.hasPermission(AdminPermission.MANAGE_REPORTS) == true }
+            .distinctUntilChanged()
+            .flatMapLatest { allowed ->
+                if (!allowed) flowOf(emptyList())
+                else repository.observeReportsForAdmin(currentUserId)
+            }.toUiState("adminReports")
+
+    val adminPostsState: StateFlow<UiState<List<Post>>> =
+        _currentAdminRole
+            .map {
+                it?.hasPermission(AdminPermission.MANAGE_POSTS) == true ||
+                    it?.hasPermission(AdminPermission.HIDE_CONTENT) == true
+            }
+            .distinctUntilChanged()
+            .flatMapLatest { canViewAll ->
+                if (!canViewAll) flowOf(emptyList())
+                else repository.observeAllPostsForAdmin(currentUserId)
+            }.toUiState("adminPosts")
+
+    val adminRolesState: StateFlow<UiState<List<AdminRole>>> =
+        _isAdmin
+            .flatMapLatest { admin ->
+                if (!admin) flowOf(emptyList())
+                else repository.observeAdmins(currentUserId)
+            }.toUiState("adminRoles")
+
+    val adminInvitesState: StateFlow<UiState<List<AdminInvite>>> =
+        _currentAdminRole
+            .map { it?.isPrincipal == true }
+            .distinctUntilChanged()
+            .flatMapLatest { isPrincipal ->
+                if (!isPrincipal) flowOf(emptyList())
+                else repository.observeAdminInvites(currentUserId)
+            }.toUiState("adminInvites")
+
+    val verifiedBadgeMap: StateFlow<Map<String, VerificationBadgeType>> =
+        usersState
+            .map { state ->
+                val list = (state as? UiState.Success)?.data.orEmpty()
+                buildVerifiedBadgeMap(list)
+            }
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyMap())
+
+    val myVerificationRequestsState: StateFlow<UiState<List<VerificationRequest>>> =
+        repository.observeMyVerificationRequests(currentUserId).toUiState("myVerificationRequests")
+
+    val adminVerificationRequestsState: StateFlow<UiState<List<VerificationRequest>>> =
+        _currentAdminRole
+            .map { it?.hasPermission(AdminPermission.MANAGE_VERIFICATIONS) == true }
+            .distinctUntilChanged()
+            .flatMapLatest { allowed ->
+                if (!allowed) flowOf(emptyList())
+                else repository.observeAllVerificationRequestsForAdmin(currentUserId)
+            }.toUiState("adminVerificationRequests")
+
+    val adminAuditLogsState: StateFlow<UiState<List<AdminAuditLog>>> =
+        _currentAdminRole
+            .map { it?.hasPermission(AdminPermission.VIEW_AUDIT_LOGS) == true }
+            .distinctUntilChanged()
+            .flatMapLatest { allowed ->
+                if (!allowed) flowOf(emptyList())
+                else repository.observeAuditLogsForAdmin(currentUserId)
+            }.toUiState("adminAuditLogs")
+
+    val userSettingsState: StateFlow<UiState<UserSettings>> =
+        repository.observeUserSettings(currentUserId).toUiState("userSettings")
+
+    val savedCollectionsState: StateFlow<UiState<List<SavedCollection>>> =
+        repository.observeSavedCollections(currentUserId).toUiState("savedCollections")
+
+    // --- Legal Documents, Version History, Acceptances & LGPD Data Requests ---
+    private val _selectedLegalHistoryDocId = MutableStateFlow(LegalDocId.TERMS_OF_USE.id)
+    val selectedLegalHistoryDocId: StateFlow<String> = _selectedLegalHistoryDocId.asStateFlow()
+
+    val legalDocumentsState: StateFlow<Map<String, LegalDocument>> =
+        (legalRepository?.observeLegalDocuments() ?: flowOf(DefaultLegalDocuments.defaultMap()))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(DefaultLegalDocuments.defaultMap()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), DefaultLegalDocuments.defaultMap())
+
+    val selectedLegalVersionsState: StateFlow<List<LegalDocumentVersion>> =
+        _selectedLegalHistoryDocId
+            .flatMapLatest { docId ->
+                legalRepository?.observeDocumentVersions(docId) ?: flowOf(emptyList())
+            }
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    val userAcceptancesState: StateFlow<UiState<List<LegalAcceptance>>> =
+        (legalRepository?.observeUserAcceptances(currentUserId) ?: flowOf(emptyList()))
+            .toUiState("userAcceptances")
+
+    val adminAcceptancesState: StateFlow<List<LegalAcceptance>> =
+        _currentAdminRole
+            .map { it?.isPrincipal == true || it?.hasPermission(AdminPermission.VIEW_AUDIT_LOGS) == true }
+            .distinctUntilChanged()
+            .flatMapLatest { allowed ->
+                if (!allowed || legalRepository == null) flowOf(emptyList())
+                else legalRepository.observeAllAcceptancesForAdmin()
+            }
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    val userDataRequestsState: StateFlow<List<DataRequest>> =
+        (legalRepository?.observeUserDataRequests(currentUserId) ?: flowOf(emptyList()))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    val adminDataRequestsState: StateFlow<List<DataRequest>> =
+        _currentAdminRole
+            .map { it?.isPrincipal == true || it?.hasPermission(AdminPermission.MANAGE_USERS) == true }
+            .distinctUntilChanged()
+            .flatMapLatest { allowed ->
+                if (!allowed || legalRepository == null) flowOf(emptyList())
+                else legalRepository.observeAllDataRequestsForAdmin()
+            }
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    val sessionStartMs: Long = System.currentTimeMillis()
+
+    val currentSettings: UserSettings
+        get() = (userSettingsState.value as? UiState.Success)?.data ?: UserSettings()
+
+    val currentProfile: UserProfile
+        get() {
+            val users = (usersState.value as? UiState.Success)?.data.orEmpty()
+            return users.firstOrNull { it.uid == currentUserId }
+                ?: UserProfile(
+                    uid = currentUserId,
+                    displayName = currentUser.displayName ?: "Criador Zuppy",
+                    handle = (currentUser.email?.substringBefore("@") ?: "zuppy").take(20),
+                    avatarKey = "mascot",
+                    coverKey = "cover"
+                )
+        }
+
+    init {
+        // Verify admin authorization and initialize profile off the main thread with safe timeouts
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { verifyAdminAccess(forceRefresh = false) }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            withTimeoutOrNull(12_000L) {
+                runCatching { repository.ensureUserProfile(currentUser) }
+            }
+        }
+    }
+
+    private suspend fun verifyAdminAccess(forceRefresh: Boolean) {
+        if (!_isAdmin.value) _adminCheckState.value = AdminCheckState.CHECKING
+        val result = withTimeoutOrNull(10_000L) {
+            repository.resolveAdminAccess(currentUser, forceRefreshToken = forceRefresh)
+        } ?: if (repository.isPrincipalAdminEmail(currentUser.email) && currentUser.isEmailVerified) {
+            ZuppyRepository.AdminAccessResult.Authorized(
+                _currentAdminRole.value ?: AdminRole(
+                    id = currentUserId,
+                    uid = currentUserId,
+                    displayName = (currentUser.displayName ?: "Admin Principal Zuppy").trim().ifBlank { "Admin Principal Zuppy" }.take(80),
+                    email = ZuppyRepository.normalizeEmail(currentUser.email),
+                    role = "SUPER_ADMIN",
+                    status = "ACTIVE",
+                    permissions = AdminPermission.allKeys,
+                    addedBy = currentUserId
+                )
+            )
+        } else {
+            ZuppyRepository.AdminAccessResult.Denied
+        }
+        when (result) {
+            is ZuppyRepository.AdminAccessResult.Authorized -> {
+                _currentAdminRole.value = result.role
+                _isAdmin.value = true
+                _pendingAdminInvite.value = null
+                _suspendedAdminRole.value = null
+                _adminCheckState.value = AdminCheckState.AUTHORIZED
+            }
+            is ZuppyRepository.AdminAccessResult.InvitePending -> {
+                _currentAdminRole.value = null
+                _isAdmin.value = false
+                _pendingAdminInvite.value = result.invite
+                _suspendedAdminRole.value = null
+                _adminCheckState.value = AdminCheckState.INVITE_PENDING
+            }
+            is ZuppyRepository.AdminAccessResult.Suspended -> {
+                _currentAdminRole.value = null
+                _isAdmin.value = false
+                _pendingAdminInvite.value = null
+                _suspendedAdminRole.value = result.role
+                _adminCheckState.value = AdminCheckState.SUSPENDED
+            }
+            ZuppyRepository.AdminAccessResult.Denied -> {
+                _currentAdminRole.value = null
+                _isAdmin.value = false
+                _pendingAdminInvite.value = null
+                _suspendedAdminRole.value = null
+                _adminCheckState.value = AdminCheckState.DENIED
+            }
+        }
+    }
+
+    fun retryAdminCheck() {
+        viewModelScope.launch {
+            _adminCheckState.value = AdminCheckState.CHECKING
+            verifyAdminAccess(forceRefresh = true)
+            emitMessage(
+                when (_adminCheckState.value) {
+                    AdminCheckState.AUTHORIZED -> "Acesso administrativo confirmado!"
+                    AdminCheckState.INVITE_PENDING -> "Convite administrativo encontrado! Revise e aceite para entrar."
+                    AdminCheckState.SUSPENDED -> "Sua conta administrativa está suspensa."
+                    else -> "Esta conta não possui privilégios administrativos."
+                }
+            )
+        }
+    }
+
+    fun refreshAdminComments() {
+        if (!_isAdmin.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _adminCommentsState.value = UiState.Loading
+            val posts = (adminPostsState.value as? UiState.Success)?.data
+                ?: (feedPostsState.value as? UiState.Success)?.data.orEmpty()
+            val reels = (reelsState.value as? UiState.Success)?.data.orEmpty()
+            val comments = withTimeoutOrNull(12_000L) {
+                runCatching { repository.loadAllCommentsForAdmin(posts, reels) }.getOrDefault(emptyList())
+            }.orEmpty()
+            _adminCommentsState.value = UiState.Success(comments)
+        }
+    }
+
+    fun refreshAdminUserEmails(users: List<UserProfile>) {
+        if (_currentAdminRole.value?.isPrincipal != true) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val map = withTimeoutOrNull(12_000L) {
+                repository.loadUserEmailsForSuperAdmin(users.map { it.uid.ifBlank { it.id } })
+            }.orEmpty()
+            if (map.isNotEmpty()) {
+                _adminUserEmails.value = map
+            }
+        }
+    }
+
+    fun savePlatformSettings(settings: PlatformSettings, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.savePlatformSettings(settings)
+                .onSuccess {
+                    emitMessage("Configurações da plataforma salvas!")
+                    onSuccess()
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao salvar configurações da plataforma.") }
+        }
+    }
+
+    fun adminDeleteReel(reelId: String, reason: String = "") {
+        viewModelScope.launch {
+            repository.adminDeleteReel(reelId, reason)
+                .onSuccess { emitMessage("Reel removido pela moderação.") }
+                .onFailure { emitMessage(it.message ?: "Erro ao remover Reel.") }
+        }
+    }
+
+    fun adminDeleteStory(storyId: String, reason: String = "") {
+        viewModelScope.launch {
+            repository.adminDeleteStory(storyId, reason)
+                .onSuccess { emitMessage("Story removido pela moderação.") }
+                .onFailure { emitMessage(it.message ?: "Erro ao remover Story.") }
+        }
+    }
+
+    fun adminDeleteComment(item: AdminCommentItem, reason: String = "") {
+        viewModelScope.launch {
+            repository.adminDeleteComment(item, reason)
+                .onSuccess {
+                    val cur = (_adminCommentsState.value as? UiState.Success)?.data.orEmpty()
+                    _adminCommentsState.value = UiState.Success(cur.filterNot { it.id == item.id && it.parentId == item.parentId })
+                    emitMessage("Comentário removido.")
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao remover comentário.") }
+        }
+    }
+
+    fun adminLogModerationReview(
+        targetType: String,
+        targetId: String,
+        decision: String,
+        note: String,
+        onDone: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repository.adminLogModerationReview(targetType, targetId, decision, note)
+                .onSuccess {
+                    emitMessage("Revisão registrada na auditoria.")
+                    onDone()
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao registrar revisão.") }
+        }
+    }
+
+    private fun <T> Flow<T>.toUiState(label: String): StateFlow<UiState<T>> =
+        this.map<T, UiState<T>> { UiState.Success(it) }
+            .flowOn(Dispatchers.Default)
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing $label", rootError)
+                emit(UiState.Error(rootError.message ?: "Erro ao carregar $label"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = UiState.Loading
+            )
+
+    private fun emitMessage(msg: String) {
+        _feedback.tryEmit(msg)
+    }
+
+    fun observePostComments(postId: String): Flow<List<Comment>> =
+        repository.observePostComments(postId, currentUserId)
+
+    fun observeReelComments(reelId: String): Flow<List<Comment>> =
+        repository.observeReelComments(reelId, currentUserId)
+
+    fun observeStoryViews(storyId: String): Flow<List<StoryView>> =
+        repository.observeStoryViews(storyId, currentUserId)
+
+    // --- Profile & Social Actions ---
+
+    fun selectProfile(uid: String?) {
+        _selectedProfileUid.value = uid
+    }
+
+    fun updateProfile(
+        displayName: String,
+        handle: String,
+        bio: String,
+        avatarKey: String,
+        coverKey: String,
+        privateAccount: Boolean
+    ) {
+        viewModelScope.launch {
+            repository.updateProfile(displayName, handle, bio, avatarKey, coverKey, privateAccount)
+                .onSuccess { emitMessage("Perfil atualizado!") }
+                .onFailure { emitMessage("Não foi possível atualizar o perfil.") }
+        }
+    }
+
+    fun toggleFollow(target: UserProfile, currentlyFollowing: Boolean) {
+        viewModelScope.launch {
+            repository.toggleFollow(currentProfile, target, currentlyFollowing)
+                .onSuccess {
+                    emitMessage(if (currentlyFollowing) "Deixou de seguir @${target.handle}" else "Seguindo @${target.handle}")
+                }
+                .onFailure { emitMessage("Erro ao atualizar seguidor.") }
+        }
+    }
+
+    fun toggleSavePost(postId: String, currentlySaved: Boolean) {
+        viewModelScope.launch {
+            repository.toggleSavePost(postId, currentlySaved)
+                .onSuccess { emitMessage(if (currentlySaved) "Removido dos salvos" else "Salvo nos favoritos!") }
+                .onFailure { emitMessage("Erro ao salvar publicação.") }
+        }
+    }
+
+    fun toggleBlockUser(targetUid: String, currentlyBlocked: Boolean) {
+        viewModelScope.launch {
+            repository.toggleBlockUser(targetUid, currentlyBlocked)
+                .onSuccess { emitMessage(if (currentlyBlocked) "Usuário desbloqueado." else "Usuário bloqueado.") }
+        }
+    }
+
+    fun toggleRestrictUser(targetUid: String, currentlyRestricted: Boolean) {
+        viewModelScope.launch {
+            repository.toggleRestrictUser(targetUid, currentlyRestricted)
+                .onSuccess { emitMessage(if (currentlyRestricted) "Restrição removida." else "Conta restringida.") }
+        }
+    }
+
+    // --- Post Actions ---
+
+    fun publishStarterPack() {
+        viewModelScope.launch {
+            repository.publishStarterPack(currentProfile)
+                .onSuccess { emitMessage("Boas-vindas publicadas no Zuppy! 🎉") }
+                .onFailure { emitMessage("Erro ao publicar conteúdo inicial.") }
+        }
+    }
+
+    fun createPost(caption: String, location: String, mediaKeys: List<String>, mediaType: String) {
+        viewModelScope.launch {
+            repository.createPost(currentProfile, caption, location, mediaKeys, mediaType)
+                .onSuccess { emitMessage("Publicação criada com sucesso!") }
+                .onFailure { emitMessage("Erro ao criar publicação.") }
+        }
+    }
+
+    fun editPost(postId: String, caption: String, location: String) {
+        viewModelScope.launch {
+            repository.updatePost(postId, caption, location)
+                .onSuccess { emitMessage("Publicação atualizada!") }
+                .onFailure { emitMessage("Erro ao editar publicação.") }
+        }
+    }
+
+    fun deletePost(post: Post) {
+        viewModelScope.launch {
+            repository.deletePost(post.id, post.authorId)
+                .onSuccess { emitMessage("Publicação excluída.") }
+                .onFailure { emitMessage("Erro ao excluir publicação.") }
+        }
+    }
+
+    fun checkPostLiked(postId: String) {
+        if (postId.isBlank() || !checkedLikePostIds.add(postId)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val liked = runCatching { repository.isPostLikedByMe(postId, currentUserId) }.getOrDefault(false)
+            if (liked) _likedPostIds.value = _likedPostIds.value + postId
+        }
+    }
+
+    fun toggleLikePost(post: Post) {
+        viewModelScope.launch {
+            repository.toggleLikePost(post, currentProfile)
+                .onSuccess { liked ->
+                    _likedPostIds.value = if (liked) _likedPostIds.value + post.id else _likedPostIds.value - post.id
+                }
+        }
+    }
+
+    fun addPostComment(post: Post, text: String) {
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            repository.addPostComment(post, currentProfile, text)
+                .onFailure { emitMessage("Erro ao enviar comentário.") }
+        }
+    }
+
+    fun sharePost(post: Post) {
+        viewModelScope.launch {
+            repository.incrementPostShare(post.id)
+                .onSuccess { emitMessage("Link da publicação pronto para compartilhar!") }
+        }
+    }
+
+    // --- Story Actions ---
+
+    fun createStory(mediaKey: String, caption: String, highlightTitle: String, permanent: Boolean) {
+        viewModelScope.launch {
+            repository.createStory(currentProfile, mediaKey, caption, highlightTitle, permanent)
+                .onSuccess { emitMessage(if (permanent) "Story salvo nos Destaques!" else "Story publicado por 24h!") }
+                .onFailure { emitMessage("Erro ao publicar story.") }
+        }
+    }
+
+    fun recordStoryView(story: Story, reactionEmoji: String = "") {
+        viewModelScope.launch {
+            repository.recordStoryView(story, currentProfile, reactionEmoji)
+            if (reactionEmoji.isNotBlank()) emitMessage("Reação $reactionEmoji enviada!")
+        }
+    }
+
+    fun replyToStory(story: Story, replyText: String) {
+        if (replyText.isBlank()) return
+        viewModelScope.launch {
+            val users = (usersState.value as? UiState.Success)?.data.orEmpty()
+            val target = users.firstOrNull { it.uid == story.authorId } ?: return@launch
+            repository.getOrCreateChat(currentProfile, target)
+                .onSuccess { thread ->
+                    repository.sendMessage(thread, currentProfile, "Re: Story — $replyText")
+                    emitMessage("Resposta enviada no Direct!")
+                }
+        }
+    }
+
+    fun toggleHighlight(story: Story, title: String, permanent: Boolean) {
+        viewModelScope.launch {
+            repository.toggleStoryHighlight(story.id, title, permanent)
+                .onSuccess { emitMessage(if (permanent) "Adicionado aos Destaques!" else "Removido dos Destaques.") }
+        }
+    }
+
+    // --- Reels Actions ---
+
+    fun createReel(mediaKey: String, caption: String, musicTitle: String, musicArtist: String) {
+        viewModelScope.launch {
+            repository.createReel(currentProfile, mediaKey, caption, musicTitle, musicArtist)
+                .onSuccess { emitMessage("Zuppy Reel publicado! 🎬") }
+                .onFailure { emitMessage("Erro ao publicar Reel.") }
+        }
+    }
+
+    fun markReelViewed(reelId: String) {
+        viewModelScope.launch {
+            repository.incrementReelView(reelId)
+        }
+    }
+
+    fun toggleLikeReel(reel: Reel) {
+        viewModelScope.launch {
+            repository.toggleLikeReel(reel, currentProfile)
+                .onSuccess { liked ->
+                    _likedReelIds.value = if (liked) _likedReelIds.value + reel.id else _likedReelIds.value - reel.id
+                }
+        }
+    }
+
+    fun addReelComment(reel: Reel, text: String) {
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            repository.addReelComment(reel, currentProfile, text)
+                .onFailure { emitMessage("Erro ao comentar no Reel.") }
+        }
+    }
+
+    // --- Messages ---
+
+    fun openChatWithUser(other: UserProfile) {
+        val myUid = currentUserId.trim()
+        val otherUid = other.uid.ifBlank { other.id }.trim()
+        if (myUid.isBlank() || otherUid.isBlank() || otherUid == myUid) {
+            emitMessage("Não foi possível abrir esta conversa.")
+            return
+        }
+        val sorted = listOf(myUid, otherUid).sorted()
+        val chatId = "${sorted[0]}_${sorted[1]}"
+        val existing = (chatsState.value as? UiState.Success)?.data
+            ?.firstOrNull { it.id == chatId }
+        if (existing != null) {
+            _activeChat.value = existing
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = withTimeoutOrNull(12_000L) {
+                repository.getOrCreateChat(currentProfile, other)
+            } ?: Result.failure(IllegalStateException("Tempo esgotado ao abrir a conversa."))
+            result
+                .onSuccess { _activeChat.value = it }
+                .onFailure { err ->
+                    val detail = err.localizedMessage?.take(80)
+                    emitMessage(
+                        if (!detail.isNullOrBlank()) "Não foi possível abrir a conversa: $detail"
+                        else "Não foi possível abrir a conversa."
+                    )
+                }
+        }
+    }
+
+    fun selectChat(thread: ChatThread?) {
+        _activeChat.value = thread
+    }
+
+    fun sendMessage(text: String, mediaKey: String = "", messageType: String = "TEXT", audioDurationSec: Long = 0L) {
+        val thread = _activeChat.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.sendMessage(thread, currentProfile, text, mediaKey, messageType, audioDurationSec)
+                .onFailure { emitMessage("Erro ao enviar mensagem.") }
+        }
+    }
+
+    fun markChatSeen(thread: ChatThread, messages: List<ChatMessage>) {
+        val hasUnread = currentUserId in thread.unreadBy ||
+            messages.any { it.senderId != currentUserId && !it.seen }
+        if (!hasUnread) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.markChatSeen(thread, messages)
+        }
+    }
+
+    // --- Notifications ---
+
+    fun markAllNotificationsRead() {
+        val notifs = (notificationsState.value as? UiState.Success)?.data.orEmpty()
+        if (notifs.none { !it.read }) return
+        viewModelScope.launch {
+            repository.markAllNotificationsRead(notifs)
+                .onSuccess { emitMessage("Todas as notificações lidas.") }
+        }
+    }
+
+    // --- Safety & Admin ---
+
+    fun submitReport(targetType: String, targetId: String, reason: String) {
+        viewModelScope.launch {
+            repository.createReport(targetType, targetId, reason)
+                .onSuccess { emitMessage("Denúncia enviada para análise.") }
+                .onFailure { emitMessage("Erro ao enviar denúncia.") }
+        }
+    }
+
+    fun adminResolveReport(
+        report: SafetyReport,
+        status: String,
+        priority: String? = null,
+        resolutionNote: String = "",
+        hideTargetPost: Boolean = false,
+        onDone: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repository.updateReportStatus(
+                reportId = report.id,
+                status = status,
+                priority = priority,
+                resolutionNote = resolutionNote
+            )
+                .onSuccess {
+                    if (hideTargetPost && report.targetType == "POST") {
+                        repository.adminTogglePostHidden(report.targetId, true, resolutionNote)
+                    }
+                    emitMessage("Denúncia atualizada com sucesso.")
+                    onDone()
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao atualizar denúncia.") }
+        }
+    }
+
+    fun adminToggleSuspendUser(user: UserProfile, reason: String = "", onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            val targetUid = user.uid.ifBlank { user.id }
+            repository.adminToggleUserSuspended(targetUid, !user.suspended, reason)
+                .onSuccess {
+                    emitMessage(if (user.suspended) "Conta reativada!" else "Conta suspensa.")
+                    onDone()
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao atualizar conta.") }
+        }
+    }
+
+    fun adminBanUser(user: UserProfile, ban: Boolean, reason: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            val targetUid = user.uid.ifBlank { user.id }
+            repository.adminBanUser(targetUid, ban, reason)
+                .onSuccess {
+                    emitMessage(if (ban) "Conta banida com justificativa registrada." else "Banimento revogado!")
+                    onDone()
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao banir/desbanir conta.") }
+        }
+    }
+
+    fun adminSetUserBadge(
+        user: UserProfile,
+        verified: Boolean,
+        badgeType: String,
+        reason: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val targetUid = user.uid.ifBlank { user.id }
+            repository.adminToggleUserVerified(
+                targetUid = targetUid,
+                verified = verified,
+                badgeType = badgeType,
+                reason = reason
+            )
+                .onSuccess {
+                    val label = VerificationBadgeType.fromCode(badgeType).title
+                    emitMessage(if (verified) "$label concedido a @${user.handle}!" else "Selo revogado de @${user.handle}.")
+                    onSuccess()
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao atualizar selo.") }
+        }
+    }
+
+    fun adminToggleHidePost(post: Post, reason: String = "", onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.adminTogglePostHidden(post.id, !post.hidden, reason)
+                .onSuccess {
+                    emitMessage(if (post.hidden) "Publicação restaurada." else "Publicação ocultada.")
+                    onDone()
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao moderar publicação.") }
+        }
+    }
+
+    fun adminDeletePost(post: Post, reason: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.adminDeletePostWithReason(post, reason)
+                .onSuccess {
+                    emitMessage("Publicação removida pela moderação.")
+                    onDone()
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao remover publicação.") }
+        }
+    }
+
+    fun adminAddModerator(
+        user: UserProfile,
+        role: String = "MODERATOR",
+        permissions: List<String> = AdminPermission.defaultsForRole(role),
+        email: String = ""
+    ) {
+        viewModelScope.launch {
+            repository.adminAddRole(
+                targetUid = user.uid,
+                displayName = user.displayName,
+                email = email,
+                avatarKey = user.avatarKey,
+                role = role,
+                permissions = permissions
+            )
+                .onSuccess { emitMessage("${user.displayName} adicionado à equipe administrativa!") }
+                .onFailure { emitMessage(it.message ?: "Erro ao adicionar membro à equipe.") }
+        }
+    }
+
+    fun adminUpdateRole(
+        target: AdminRole,
+        newRole: String,
+        newStatus: String,
+        newPermissions: List<String>,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repository.adminUpdateRole(target, newRole, newStatus, newPermissions)
+                .onSuccess {
+                    emitMessage("Permissões de ${target.displayName} atualizadas!")
+                    onSuccess()
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao atualizar administrador.") }
+        }
+    }
+
+    fun adminRemoveModerator(admin: AdminRole) {
+        viewModelScope.launch {
+            repository.adminRemoveRole(admin)
+                .onSuccess { emitMessage("${admin.displayName} removido da equipe administrativa.") }
+                .onFailure { emitMessage(it.message ?: "Não foi possível remover este administrador.") }
+        }
+    }
+
+    fun sendAdminInvite(
+        email: String,
+        inviteeName: String,
+        role: String,
+        permissions: List<String>,
+        onSuccess: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val cleanEmail = ZuppyRepository.normalizeEmail(email)
+            repository.sendAdminInvite(
+                email = cleanEmail,
+                inviteeName = inviteeName,
+                role = role,
+                permissions = permissions,
+                inviterName = currentProfile.displayName
+            )
+                .onSuccess {
+                    emitMessage("Convite administrativo salvo para $cleanEmail!")
+                    onSuccess(cleanEmail)
+                }
+                .onFailure { emitMessage(it.message ?: "Não foi possível enviar o convite.") }
+        }
+    }
+
+    fun cancelAdminInvite(invite: AdminInvite) {
+        viewModelScope.launch {
+            repository.cancelAdminInvite(invite)
+                .onSuccess { emitMessage("Convite para ${invite.email} cancelado.") }
+                .onFailure { emitMessage(it.message ?: "Erro ao cancelar convite.") }
+        }
+    }
+
+    fun acceptPendingInvite(invite: AdminInvite) {
+        viewModelScope.launch {
+            repository.acceptAdminInvite(invite, currentUser, currentProfile.avatarKey)
+                .onSuccess { role ->
+                    _currentAdminRole.value = role
+                    _isAdmin.value = true
+                    _pendingAdminInvite.value = null
+                    _adminCheckState.value = AdminCheckState.AUTHORIZED
+                    emitMessage("Convite aceito! Bem-vindo(a) à Equipe Administrativa Zuppy.")
+                }
+                .onFailure { emitMessage(it.message ?: "Não foi possível aceitar o convite.") }
+        }
+    }
+
+    fun declinePendingInvite(invite: AdminInvite) {
+        viewModelScope.launch {
+            repository.declineAdminInvite(invite)
+                .onSuccess {
+                    _pendingAdminInvite.value = null
+                    _adminCheckState.value = AdminCheckState.DENIED
+                    emitMessage("Convite recusado.")
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao recusar convite.") }
+        }
+    }
+
+    fun observeVerificationHistory(requestId: String, forAdmin: Boolean): Flow<List<VerificationHistoryEntry>> =
+        if (forAdmin) {
+            repository.observeVerificationHistoryForAdmin(requestId, currentUserId)
+        } else {
+            repository.observeVerificationHistory(requestId, currentUserId)
+        }
+
+    fun submitVerificationRequest(
+        fullName: String,
+        badgeType: String,
+        category: String,
+        justification: String,
+        contactPhone: String,
+        rawLinks: String,
+        evidence: VerificationEvidenceDraft? = null,
+        onSubmitted: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repository.submitVerificationRequest(
+                author = currentProfile,
+                fullName = fullName,
+                badgeType = badgeType,
+                category = category,
+                justification = justification,
+                contactPhone = contactPhone,
+                rawLinks = rawLinks,
+                evidence = evidence
+            )
+                .onSuccess {
+                    emitMessage("Solicitação de selo enviada para análise!")
+                    onSubmitted()
+                }
+                .onFailure { error ->
+                    emitMessage(error.message ?: "Não foi possível enviar sua solicitação.")
+                }
+        }
+    }
+
+    fun resubmitVerificationInfo(
+        request: VerificationRequest,
+        responseText: String,
+        contactPhone: String,
+        rawLinks: String,
+        evidence: VerificationEvidenceDraft? = null,
+        onSubmitted: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repository.resubmitVerificationInfo(
+                request = request,
+                author = currentProfile,
+                responseText = responseText,
+                contactPhone = contactPhone,
+                rawLinks = rawLinks,
+                evidence = evidence
+            )
+                .onSuccess {
+                    emitMessage("Informações enviadas! Sua solicitação voltou para análise.")
+                    onSubmitted()
+                }
+                .onFailure { error ->
+                    emitMessage(error.message ?: "Não foi possível reenviar as informações.")
+                }
+        }
+    }
+
+    fun loadVerificationEvidence(
+        request: VerificationRequest,
+        isAdminAccess: Boolean,
+        onResult: (Result<VerificationEvidence?>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = repository.getVerificationEvidence(request, isAdminAccess = isAdminAccess)
+            result.onFailure { emitMessage(it.message ?: "Sem permissão para acessar este documento.") }
+            onResult(result)
+        }
+    }
+
+    fun deleteVerificationEvidence(
+        request: VerificationRequest,
+        isAdminAction: Boolean,
+        onDeleted: () -> Unit = {}
+    ) {
+        val role = _currentAdminRole.value?.role ?: if (isAdminAction) "ADMIN" else "USER"
+        viewModelScope.launch {
+            repository.deleteVerificationEvidence(
+                request = request,
+                actorProfile = currentProfile,
+                actorRole = role,
+                isAdminAction = isAdminAction
+            )
+                .onSuccess {
+                    emitMessage("Documento comprobatório excluído com sucesso (LGPD).")
+                    onDeleted()
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao excluir documento.") }
+        }
+    }
+
+    fun adminReviewVerificationRequest(
+        request: VerificationRequest,
+        newStatus: String,
+        grantedBadgeType: String,
+        decisionReason: String,
+        checklistKeys: List<String>,
+        purgeEvidenceNow: Boolean,
+        onSuccess: () -> Unit = {}
+    ) {
+        val role = _currentAdminRole.value?.role ?: "ADMIN"
+        viewModelScope.launch {
+            repository.adminReviewVerificationRequest(
+                request = request,
+                reviewerProfile = currentProfile,
+                reviewerRole = role,
+                newStatus = newStatus,
+                grantedBadgeType = grantedBadgeType,
+                decisionReason = decisionReason,
+                checklistKeys = checklistKeys,
+                purgeEvidenceNow = purgeEvidenceNow
+            )
+                .onSuccess {
+                    val msg = when (newStatus) {
+                        "APPROVED" -> "${VerificationBadgeType.fromCode(grantedBadgeType).title} aprovado!"
+                        "REJECTED" -> "Solicitação recusada e registrada."
+                        "NEEDS_INFO" -> "Pedido de informações adicionais enviado."
+                        else -> "Selo revogado com sucesso."
+                    }
+                    emitMessage(msg)
+                    onSuccess()
+                }
+                .onFailure { error ->
+                    emitMessage(error.message ?: "Erro ao registrar decisão.")
+                }
+        }
+    }
+
+    // --- Full Menu Settings, Collections, Favorites, Archive & Activity Actions ---
+
+    fun updateSettings(feedbackMsg: String? = null, transform: (UserSettings) -> UserSettings) {
+        val next = transform(currentSettings)
+        viewModelScope.launch {
+            repository.saveUserSettings(next)
+                .onSuccess {
+                    if (feedbackMsg != null) emitMessage(feedbackMsg)
+                }
+                .onFailure { err ->
+                    emitMessage(err.message ?: "Não foi possível salvar a configuração.")
+                }
+        }
+    }
+
+    fun toggleFavoriteUser(targetUid: String) {
+        val currentlyFav = targetUid in currentSettings.favoriteUserIds
+        updateSettings(if (currentlyFav) "Removido dos favoritos." else "Adicionado aos favoritos!") { s ->
+            val next = if (currentlyFav) s.favoriteUserIds.filterNot { it == targetUid }
+            else (s.favoriteUserIds + targetUid).distinct().take(100)
+            s.copy(favoriteUserIds = next)
+        }
+    }
+
+    fun toggleHideStoryFrom(targetUid: String) {
+        val hidden = targetUid in currentSettings.hideStoryFromUserIds
+        updateSettings(if (hidden) "Stories visíveis novamente." else "Stories ocultados para esta conta.") { s ->
+            val next = if (hidden) s.hideStoryFromUserIds.filterNot { it == targetUid }
+            else (s.hideStoryFromUserIds + targetUid).distinct().take(50)
+            s.copy(hideStoryFromUserIds = next)
+        }
+    }
+
+    fun toggleSavedReel(reelId: String) {
+        val saved = reelId in currentSettings.savedReelIds
+        updateSettings(if (saved) "Vídeo removido dos salvos." else "Vídeo salvo!") { s ->
+            val next = if (saved) s.savedReelIds.filterNot { it == reelId }
+            else (s.savedReelIds + reelId).distinct().take(200)
+            s.copy(savedReelIds = next)
+        }
+    }
+
+    fun toggleArchivePost(postId: String) {
+        val archived = postId in currentSettings.archivedPostIds
+        updateSettings(if (archived) "Publicação restaurada ao perfil!" else "Publicação arquivada.") { s ->
+            val next = if (archived) s.archivedPostIds.filterNot { it == postId }
+            else (s.archivedPostIds + postId).distinct().take(200)
+            s.copy(archivedPostIds = next)
+        }
+    }
+
+    fun toggleArchiveStory(storyId: String) {
+        val archived = storyId in currentSettings.archivedStoryIds
+        updateSettings(if (archived) "Story restaurado!" else "Story arquivado.") { s ->
+            val next = if (archived) s.archivedStoryIds.filterNot { it == storyId }
+            else (s.archivedStoryIds + storyId).distinct().take(200)
+            s.copy(archivedStoryIds = next)
+        }
+    }
+
+    fun addSearchHistory(query: String) {
+        val clean = query.trim().take(60)
+        if (clean.isEmpty()) return
+        updateSettings { s ->
+            s.copy(searchHistory = (listOf(clean) + s.searchHistory.filterNot { it == clean }).take(50))
+        }
+    }
+
+    fun clearSearchHistory() {
+        updateSettings("Histórico de pesquisas limpo.") { it.copy(searchHistory = emptyList()) }
+    }
+
+    fun addVisitedLink(url: String) {
+        val clean = url.trim().take(180)
+        if (clean.isEmpty()) return
+        updateSettings("Link registrado na sua atividade.") { s ->
+            s.copy(visitedLinks = (listOf(clean) + s.visitedLinks.filterNot { it == clean }).take(50))
+        }
+    }
+
+    fun createSavedCollection(name: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.createSavedCollection(name)
+                .onSuccess {
+                    emitMessage("Coleção \"$name\" criada!")
+                    onSuccess()
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao criar coleção.") }
+        }
+    }
+
+    fun deleteSavedCollection(collectionId: String) {
+        viewModelScope.launch {
+            repository.deleteSavedCollection(collectionId)
+                .onSuccess { emitMessage("Coleção excluída.") }
+        }
+    }
+
+    fun togglePostInCollection(collection: SavedCollection, postId: String) {
+        viewModelScope.launch {
+            val adding = postId !in collection.postIds
+            repository.toggleItemInCollection(collection, postId = postId)
+                .onSuccess {
+                    emitMessage(if (adding) "Salvo em \"${collection.name}\"!" else "Removido de \"${collection.name}\".")
+                }
+        }
+    }
+
+    fun toggleReelInCollection(collection: SavedCollection, reelId: String) {
+        viewModelScope.launch {
+            val adding = reelId !in collection.reelIds
+            repository.toggleItemInCollection(collection, reelId = reelId)
+                .onSuccess {
+                    emitMessage(if (adding) "Vídeo salvo em \"${collection.name}\"!" else "Vídeo removido de \"${collection.name}\".")
+                }
+        }
+    }
+
+    // --- Legal Documents & LGPD Actions ---
+
+    fun selectLegalHistoryDoc(docId: String) {
+        _selectedLegalHistoryDocId.value = docId
+    }
+
+    fun flushPendingSignupConsent(context: Context) {
+        val repo = legalRepository ?: return
+        val draft = LocalConsentDraftStore.read(context) ?: return
+        if (!draft.termsAccepted && !draft.privacyAcknowledged) {
+            LocalConsentDraftStore.clear(context)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val docs = legalDocumentsState.value
+            val terms = if (draft.termsAccepted) {
+                (docs[LegalDocId.TERMS_OF_USE.id] ?: DefaultLegalDocuments.termsOfUse).copy(
+                    version = draft.termsVersion,
+                    versionNumber = draft.termsVersionNumber
+                )
+            } else null
+            val privacy = if (draft.privacyAcknowledged) {
+                (docs[LegalDocId.PRIVACY_POLICY.id] ?: DefaultLegalDocuments.privacyPolicy).copy(
+                    version = draft.privacyVersion,
+                    versionNumber = draft.privacyVersionNumber
+                )
+            } else null
+            val optFlag = if (draft.optionalCommsConsent) true else null
+            repo.recordAcceptances(
+                user = currentUser,
+                termsDoc = terms,
+                privacyDoc = privacy,
+                optionalCommunicationsGranted = optFlag,
+                optionalDocVersion = privacy
+            ).onSuccess {
+                LocalConsentDraftStore.clear(context)
+            }
+        }
+    }
+
+    fun acceptPendingLegalDocuments(
+        pendingDocs: List<LegalDocument>,
+        termsAccepted: Boolean,
+        privacyAcknowledged: Boolean,
+        optionalConsent: Boolean,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        val repo = legalRepository ?: run {
+            onResult(Result.failure(IllegalStateException("Serviço jurídico indisponível.")))
+            return
+        }
+        val terms = pendingDocs.firstOrNull { it.effectiveId == LegalDocId.TERMS_OF_USE.id }
+            ?.takeIf { termsAccepted }
+        val privacy = pendingDocs.firstOrNull { it.effectiveId == LegalDocId.PRIVACY_POLICY.id }
+            ?.takeIf { privacyAcknowledged }
+        if (terms == null && privacy == null) {
+            onResult(Result.failure(IllegalArgumentException("Marque os documentos obrigatórios para continuar.")))
+            return
+        }
+        val privacyRef = legalDocumentsState.value[LegalDocId.PRIVACY_POLICY.id] ?: DefaultLegalDocuments.privacyPolicy
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = withTimeoutOrNull(12_000L) {
+                repo.recordAcceptances(
+                    user = currentUser,
+                    termsDoc = terms,
+                    privacyDoc = privacy,
+                    optionalCommunicationsGranted = if (optionalConsent) true else null,
+                    optionalDocVersion = privacyRef
+                )
+            } ?: Result.failure(IllegalStateException("Tempo esgotado ao salvar aceite. Verifique sua conexão."))
+            res.onSuccess {
+                emitMessage("Aceite registrado com sucesso!")
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Erro ao registrar aceite.")
+            }
+            onResult(res)
+        }
+    }
+
+    fun publishLegalDocument(updated: LegalDocument, onSuccess: () -> Unit = {}) {
+        val repo = legalRepository ?: return
+        val prev = legalDocumentsState.value[updated.effectiveId]
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.publishLegalDocumentUpdate(
+                updated = updated,
+                adminUser = currentUser,
+                adminDisplayName = currentProfile.displayName,
+                previousDoc = prev
+            ).onSuccess {
+                _selectedLegalHistoryDocId.value = updated.effectiveId
+                emitMessage("${updated.title} v${updated.version} publicado com histórico preservado!")
+                onSuccess()
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Erro ao publicar documento.")
+            }
+        }
+    }
+
+    fun submitDataRequest(type: DataRequestType, details: String, onDone: () -> Unit = {}) {
+        val repo = legalRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.submitDataRequest(currentUser, type, details)
+                .onSuccess {
+                    emitMessage("Solicitação \"${type.title}\" registrada com sucesso!")
+                    onDone()
+                }
+                .onFailure { err ->
+                    emitMessage(err.message ?: "Erro ao registrar solicitação.")
+                    onDone()
+                }
+        }
+    }
+
+    fun adminUpdateDataRequest(request: DataRequest, status: String, responseNote: String) {
+        val repo = legalRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminUpdateDataRequest(
+                requestId = request.id,
+                status = status,
+                responseNote = responseNote,
+                adminUser = currentUser,
+                adminDisplayName = currentProfile.displayName
+            ).onSuccess {
+                emitMessage("Solicitação LGPD atualizada para $status.")
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Erro ao atualizar solicitação.")
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "ZuppyVM"
+    }
+}

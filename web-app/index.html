@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zuppy Web — Rede Social</title>
+  <meta name="description" content="Zuppy Web: compartilhe momentos, Stories, Reels e converse com amigos conectado ao mesmo banco de dados Firebase do aplicativo Zuppy." />
+  <link rel="icon" type="image/jpeg" href="assets/zuppy-logo.jpg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app-boot">
+    <div class="boot-screen">
+      <img src="assets/zuppy-logo.jpg" alt="Logotipo Zuppy" class="boot-logo" />
+      <div class="boot-spinner" aria-hidden="true"></div>
+      <p>Carregando Zuppy Web…</p>
+    </div>
+  </div>
+
+  <div id="modal-root" aria-live="polite"></div>
+  <div id="toast-root" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

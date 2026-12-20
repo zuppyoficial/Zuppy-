@@ -1,0 +1,1168 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.AdminAnalytics
+import com.example.data.AdminAuditLog
+import com.example.data.AdminCheckState
+import com.example.data.AdminCommentItem
+import com.example.data.AdminPeriod
+import com.example.data.AdminPermission
+import com.example.data.AdminRole
+import com.example.data.LegalDocument
+import com.example.data.Post
+import com.example.data.Reel
+import com.example.data.SafetyReport
+import com.example.data.Story
+import com.example.data.UiState
+import com.example.data.UserProfile
+import com.example.data.VerificationEvidence
+import com.example.data.VerificationRequest
+import com.example.data.ZuppyRepository
+import com.example.data.buildVerifiedBadgeMap
+import com.example.data.roleDisplayName
+import com.example.ui.ZuppyViewModel
+import com.example.ui.components.ZuppyMediaImage
+import com.example.ui.components.ZuppyPillBadge
+import kotlinx.coroutines.launch
+
+private enum class AdminTabKey(
+    val section: String,
+    val title: String,
+    val icon: ImageVector
+) {
+    DASHBOARD("Principal", "Dashboard", Icons.Rounded.Dashboard),
+    ANALYTICS("Principal", "Relatórios e Estatísticas", Icons.Rounded.Analytics),
+    ALERTS("Principal", "Alertas", Icons.Rounded.NotificationsActive),
+    REPORTS("Moderação", "Denúncias", Icons.Rounded.Flag),
+    SEALS("Moderação", "Selos e Verificação", Icons.Rounded.Verified),
+    USERS("Moderação", "Usuários", Icons.Rounded.Group),
+    POSTS("Moderação", "Publicações", Icons.Rounded.GridView),
+    REELS("Moderação", "Reels", Icons.Rounded.PlayCircle),
+    STORIES("Moderação", "Stories", Icons.Rounded.AutoAwesome),
+    COMMENTS("Moderação", "Comentários", Icons.Rounded.ChatBubble),
+    SETTINGS("Plataforma", "Configurações", Icons.Rounded.Settings),
+    LEGAL_DOCS("Plataforma", "Documentos e Políticas", Icons.Rounded.Description),
+    TEAM("Sistema", "Equipe Administrativa", Icons.Rounded.Groups),
+    AUDIT("Sistema", "Auditoria", Icons.Rounded.History)
+}
+
+private data class AdminNavItem(
+    val key: AdminTabKey,
+    val badgeCount: Int = 0
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AdminScreen(
+    viewModel: ZuppyViewModel,
+    onBack: () -> Unit,
+    onSwitchAccount: () -> Unit = {},
+    onOpenUserProfile: (String) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var adminDarkMode by remember { mutableStateOf(true) }
+
+    val adminCheckState by viewModel.adminCheckState.collectAsStateWithLifecycle()
+    val currentAdmin by viewModel.currentAdminRole.collectAsStateWithLifecycle()
+    val pendingInvite by viewModel.pendingAdminInvite.collectAsStateWithLifecycle()
+    val suspendedRole by viewModel.suspendedAdminRole.collectAsStateWithLifecycle()
+    val usersState by viewModel.usersState.collectAsStateWithLifecycle()
+    val adminUserEmails by viewModel.adminUserEmails.collectAsStateWithLifecycle()
+    val platformSettings by viewModel.platformSettingsState.collectAsStateWithLifecycle()
+    val publicPostsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
+    val postsState by viewModel.adminPostsState.collectAsStateWithLifecycle()
+    val reelsState by viewModel.reelsState.collectAsStateWithLifecycle()
+    val storiesState by viewModel.storiesState.collectAsStateWithLifecycle()
+    val reportsState by viewModel.adminReportsState.collectAsStateWithLifecycle()
+    val adminsState by viewModel.adminRolesState.collectAsStateWithLifecycle()
+    val invitesState by viewModel.adminInvitesState.collectAsStateWithLifecycle()
+    val verificationRequestsState by viewModel.adminVerificationRequestsState.collectAsStateWithLifecycle()
+    val auditLogsState by viewModel.adminAuditLogsState.collectAsStateWithLifecycle()
+    val commentsState by viewModel.adminCommentsState.collectAsStateWithLifecycle()
+    val legalDocuments by viewModel.legalDocumentsState.collectAsStateWithLifecycle()
+    val selectedLegalHistoryDocId by viewModel.selectedLegalHistoryDocId.collectAsStateWithLifecycle()
+    val legalVersionsHistory by viewModel.selectedLegalVersionsState.collectAsStateWithLifecycle()
+    val adminAcceptances by viewModel.adminAcceptancesState.collectAsStateWithLifecycle()
+    val adminDataRequests by viewModel.adminDataRequestsState.collectAsStateWithLifecycle()
+
+    val users = (usersState as? UiState.Success)?.data.orEmpty()
+    val verifiedBadgeMap = remember(users) { buildVerifiedBadgeMap(users) }
+    val publicPosts = (publicPostsState as? UiState.Success)?.data.orEmpty()
+    val posts = (postsState as? UiState.Success)?.data.orEmpty()
+    val reels = (reelsState as? UiState.Success)?.data.orEmpty()
+    val stories = (storiesState as? UiState.Success)?.data.orEmpty()
+    val reports = (reportsState as? UiState.Success)?.data.orEmpty()
+    val admins = (adminsState as? UiState.Success)?.data.orEmpty()
+    val invites = (invitesState as? UiState.Success)?.data.orEmpty()
+    val verificationRequests = (verificationRequestsState as? UiState.Success)?.data.orEmpty()
+    val auditLogs = (auditLogsState as? UiState.Success)?.data.orEmpty()
+
+    val canUsers = currentAdmin?.hasPermission(AdminPermission.MANAGE_USERS) == true
+    val canReports = currentAdmin?.hasPermission(AdminPermission.MANAGE_REPORTS) == true
+    val canDeletePosts = currentAdmin?.hasPermission(AdminPermission.MANAGE_POSTS) == true
+    val canHideContent = currentAdmin?.hasPermission(AdminPermission.HIDE_CONTENT) == true
+    val canPosts = canDeletePosts || canHideContent
+    val canComments = currentAdmin?.hasPermission(AdminPermission.MANAGE_COMMENTS) == true
+    val canStoriesReels = currentAdmin?.hasPermission(AdminPermission.MANAGE_STORIES_REELS) == true
+    val canSeals = currentAdmin?.hasPermission(AdminPermission.MANAGE_VERIFICATIONS) == true
+    val canStats = currentAdmin?.hasPermission(AdminPermission.VIEW_STATS) == true
+    val canAudit = currentAdmin?.hasPermission(AdminPermission.VIEW_AUDIT_LOGS) == true
+    val isPrincipal = currentAdmin?.isPrincipal == true
+
+    val effectivePosts = if (canPosts) posts else publicPosts
+    val pendingSeals = remember(verificationRequests) {
+        verificationRequests.filter { it.status == "PENDING" || it.status == "NEEDS_INFO" }
+    }
+    val pendingReportsCount = remember(reports) { reports.count { AdminAnalytics.isReportPending(it.status) } }
+    val suspendedOrBannedUsers = remember(users) { users.filter { it.suspended || it.banned } }
+    val totalAlerts = (if (canReports) pendingReportsCount else 0) + (if (canSeals) pendingSeals.size else 0)
+
+    var selectedPeriod by remember { mutableStateOf(AdminPeriod.DAILY) }
+    val summary = remember(users, effectivePosts, reels, stories, reports) {
+        AdminAnalytics.summarize(users, effectivePosts, reels, stories, reports)
+    }
+    val growthBuckets = remember(selectedPeriod, users, effectivePosts, reels, stories) {
+        AdminAnalytics.buildGrowthBuckets(selectedPeriod, users, effectivePosts, reels, stories)
+    }
+    val topUsers = remember(users, effectivePosts, reels) {
+        AdminAnalytics.rankMostActiveUsers(users, effectivePosts, reels)
+    }
+
+    // Filters & Dialog States
+    var usersSearch by remember { mutableStateOf("") }
+    var usersFilter by remember { mutableStateOf("ALL") }
+    var reportsStatusFilter by remember { mutableStateOf("PENDING") }
+    var reportsTypeFilter by remember { mutableStateOf("ALL") }
+    var reportsPriorityFilter by remember { mutableStateOf("ALL") }
+    var postsFilter by remember { mutableStateOf("ALL") }
+    var verifFilter by remember { mutableStateOf("PENDING") }
+
+    var showInviteDialog by remember { mutableStateOf(false) }
+    var editingMember by remember { mutableStateOf<AdminRole?>(null) }
+    var removingMember by remember { mutableStateOf<AdminRole?>(null) }
+    var editingLegalDoc by remember { mutableStateOf<LegalDocument?>(null) }
+    var previewingLegalDoc by remember { mutableStateOf<LegalDocument?>(null) }
+    var reviewingRequest by remember { mutableStateOf<VerificationRequest?>(null) }
+    var historyRequest by remember { mutableStateOf<VerificationRequest?>(null) }
+    var evidencePreview by remember { mutableStateOf<Pair<VerificationRequest, VerificationEvidence>?>(null) }
+    var manualBadgeUser by remember { mutableStateOf<UserProfile?>(null) }
+    var detailUser by remember { mutableStateOf<UserProfile?>(null) }
+    var suspendTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var banTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var decidingReport by remember { mutableStateOf<SafetyReport?>(null) }
+    var hidePostTarget by remember { mutableStateOf<Post?>(null) }
+    var deletePostTarget by remember { mutableStateOf<Post?>(null) }
+    var deleteReelTarget by remember { mutableStateOf<Reel?>(null) }
+    var deleteStoryTarget by remember { mutableStateOf<Story?>(null) }
+    var deleteCommentTarget by remember { mutableStateOf<AdminCommentItem?>(null) }
+    var reviewLogTarget by remember { mutableStateOf<AdminAuditLog?>(null) }
+
+    val navItems = remember(
+        canStats, canReports, canSeals, canUsers, canPosts,
+        canStoriesReels, canComments, canAudit, pendingReportsCount, pendingSeals.size, totalAlerts
+    ) {
+        buildList {
+            if (canStats) {
+                add(AdminNavItem(AdminTabKey.DASHBOARD))
+                add(AdminNavItem(AdminTabKey.ANALYTICS))
+            }
+            add(AdminNavItem(AdminTabKey.ALERTS, totalAlerts))
+            if (canReports) add(AdminNavItem(AdminTabKey.REPORTS, pendingReportsCount))
+            if (canSeals) add(AdminNavItem(AdminTabKey.SEALS, pendingSeals.size))
+            if (canUsers) add(AdminNavItem(AdminTabKey.USERS))
+            if (canPosts) add(AdminNavItem(AdminTabKey.POSTS))
+            if (canStoriesReels) {
+                add(AdminNavItem(AdminTabKey.REELS))
+                add(AdminNavItem(AdminTabKey.STORIES))
+            }
+            if (canComments) add(AdminNavItem(AdminTabKey.COMMENTS))
+            add(AdminNavItem(AdminTabKey.SETTINGS))
+            add(AdminNavItem(AdminTabKey.LEGAL_DOCS))
+            add(AdminNavItem(AdminTabKey.TEAM))
+            if (canAudit) add(AdminNavItem(AdminTabKey.AUDIT))
+        }
+    }
+
+    var selectedTabKey by remember { mutableStateOf(AdminTabKey.DASHBOARD) }
+    val activeTabKey = navItems.firstOrNull { it.key == selectedTabKey }?.key
+        ?: navItems.firstOrNull()?.key ?: AdminTabKey.ALERTS
+
+    LaunchedEffect(activeTabKey, adminCheckState) {
+        if (adminCheckState == AdminCheckState.AUTHORIZED) {
+            if (activeTabKey == AdminTabKey.COMMENTS) viewModel.refreshAdminComments()
+            if (activeTabKey == AdminTabKey.USERS && isPrincipal) viewModel.refreshAdminUserEmails(users)
+        }
+    }
+
+    ZuppyAdminTheme(darkMode = adminDarkMode) {
+        previewingLegalDoc?.let { doc ->
+            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                LegalDocumentScreen(
+                    document = doc,
+                    onBack = { previewingLegalDoc = null }
+                )
+            }
+            return@ZuppyAdminTheme
+        }
+
+        val drawerState = rememberDrawerState(DrawerValue.Closed)
+
+        val mainContent: @Composable (showMenuBtn: Boolean) -> Unit = { showMenuBtn ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                // Executive Top Header Bar
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (showMenuBtn && adminCheckState == AdminCheckState.AUTHORIZED) {
+                            IconButton(
+                                onClick = { scope.launch { drawerState.open() } },
+                                modifier = Modifier.testTag("admin_menu_button")
+                            ) {
+                                Icon(Icons.Rounded.Menu, "Menu administrativo")
+                            }
+                        }
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back))
+                        }
+                        ZuppyMediaImage(
+                            mediaKey = platformSettings.logoKey.ifBlank { "mascot" },
+                            contentDescription = platformSettings.appName,
+                            modifier = Modifier.size(30.dp).clip(CircleShape)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${platformSettings.appName.ifBlank { "Zuppy" }} Admin",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = activeTabKey.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                        }
+                        IconButton(
+                            onClick = { adminDarkMode = !adminDarkMode },
+                            modifier = Modifier.testTag("admin_theme_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (adminDarkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                contentDescription = if (adminDarkMode) "Tema claro" else "Tema escuro",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
+                // Auth Check Gates (100% preserved)
+                when (adminCheckState) {
+                    AdminCheckState.CHECKING -> {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.fillMaxWidth().padding(16.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(24.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(26.dp), color = MaterialTheme.colorScheme.primary)
+                                Column {
+                                    Text("Verificando credenciais...", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text("Validando permissões de administrador no servidor.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        return@Column
+                    }
+
+                    AdminCheckState.INVITE_PENDING -> {
+                        val invite = pendingInvite
+                        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (invite != null) {
+                                item {
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                Icon(Icons.Rounded.PersonAdd, null, tint = AdminStatusSuccess, modifier = Modifier.size(28.dp))
+                                                Text("Convite Administrativo Recebido!", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                            }
+                                            Text(
+                                                "${invite.invitedByName.ifBlank { "O Administrador Principal" }} convidou sua conta (${invite.email}) como ${roleDisplayName(invite.role)}.",
+                                                style = MaterialTheme.typography.bodyMedium
+                                            )
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                invite.permissions.forEach { key ->
+                                                    ZuppyPillBadge(AdminPermission.labelForKey(key), MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary)
+                                                }
+                                            }
+                                            Button(
+                                                onClick = { viewModel.acceptPendingInvite(invite) },
+                                                modifier = Modifier.fillMaxWidth().testTag("admin_accept_invite_button")
+                                            ) { Text("Aceitar convite e entrar no painel") }
+                                            OutlinedButton(
+                                                onClick = { viewModel.declinePendingInvite(invite) },
+                                                modifier = Modifier.fillMaxWidth().testTag("admin_decline_invite_button")
+                                            ) { Text("Recusar convite", color = AdminStatusDanger) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return@Column
+                    }
+
+                    AdminCheckState.SUSPENDED -> {
+                        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Icon(Icons.Rounded.Block, null, tint = AdminStatusDanger, modifier = Modifier.size(28.dp))
+                                            Text("Conta Administrativa Suspensa", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                        }
+                                        Text(
+                                            "O acesso administrativo de ${suspendedRole?.displayName ?: viewModel.currentUser.email.orEmpty()} foi suspenso pelo Administrador Principal.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        OutlinedButton(onClick = onSwitchAccount, modifier = Modifier.fillMaxWidth()) {
+                                            Icon(Icons.AutoMirrored.Rounded.Logout, null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Trocar conta Google")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return@Column
+                    }
+
+                    AdminCheckState.DENIED -> {
+                        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Icon(Icons.Rounded.Lock, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                                            Text("Acesso Administrativo Restrito", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                        }
+                                        Text(
+                                            "Todas as ferramentas administrativas são protegidas por regras de segurança no servidor (Firestore Security Rules) e acessíveis apenas para contas autorizadas.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            "Conta conectada: ${viewModel.currentUser.email.orEmpty().ifBlank { "Sem e-mail" }} (verificado: ${if (viewModel.currentUser.isEmailVerified) "sim" else "não"})",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = AdminStatusDanger
+                                        )
+                                        Text(
+                                            "Proprietários principais: ${ZuppyRepository.PRINCIPAL_ADMIN_EMAILS.joinToString(" • ")}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Button(
+                                            onClick = { viewModel.retryAdminCheck() },
+                                            modifier = Modifier.fillMaxWidth().testTag("admin_retry_auth_button")
+                                        ) {
+                                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Atualizar token e verificar novamente")
+                                        }
+                                        OutlinedButton(
+                                            onClick = onSwitchAccount,
+                                            modifier = Modifier.fillMaxWidth().testTag("admin_switch_account_button")
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Rounded.Logout, null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Trocar conta Google")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return@Column
+                    }
+
+                    AdminCheckState.AUTHORIZED -> Unit
+                }
+
+                // Compact quick-navigation strip (shown when persistent sidebar is hidden)
+                if (showMenuBtn) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        navItems.forEach { item ->
+                            val selected = activeTabKey == item.key
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.clickable { selectedTabKey = item.key }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = item.key.icon,
+                                        contentDescription = null,
+                                        tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = if (item.badgeCount > 0) "${item.key.title} (${item.badgeCount})" else item.key.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                }
+
+                // Active Section Content
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    when (activeTabKey) {
+                        AdminTabKey.DASHBOARD -> adminDashboardOverviewTab(
+                            summary = summary,
+                            period = selectedPeriod,
+                            onSelectPeriod = { selectedPeriod = it },
+                            growthBuckets = growthBuckets,
+                            activeAdminsCount = admins.count { it.isActive },
+                            pendingSealsCount = pendingSeals.size,
+                            onOpenReports = { selectedTabKey = AdminTabKey.REPORTS },
+                            onOpenSeals = { selectedTabKey = AdminTabKey.SEALS },
+                            onOpenAnalytics = { selectedTabKey = AdminTabKey.ANALYTICS }
+                        )
+
+                        AdminTabKey.ANALYTICS -> adminAnalyticsReportsTab(
+                            users = users,
+                            posts = effectivePosts,
+                            reels = reels,
+                            stories = stories,
+                            reports = reports,
+                            auditLogs = auditLogs,
+                            period = selectedPeriod,
+                            onSelectPeriod = { selectedPeriod = it },
+                            growthBuckets = growthBuckets,
+                            summary = summary,
+                            topUsers = topUsers
+                        )
+
+                        AdminTabKey.ALERTS -> adminAlertsTab(
+                            reports = if (canReports) reports else emptyList(),
+                            pendingVerifications = if (canSeals) pendingSeals else emptyList(),
+                            suspendedUsers = if (canUsers) suspendedOrBannedUsers else emptyList(),
+                            onJumpToTab = { oldIdx ->
+                                selectedTabKey = when (oldIdx) {
+                                    2 -> AdminTabKey.REPORTS
+                                    3 -> AdminTabKey.SEALS
+                                    4 -> AdminTabKey.USERS
+                                    else -> AdminTabKey.ALERTS
+                                }
+                            }
+                        )
+
+                        AdminTabKey.REPORTS -> adminReportsCenterTab(
+                            reports = reports,
+                            statusFilter = reportsStatusFilter,
+                            onSelectStatus = { reportsStatusFilter = it },
+                            typeFilter = reportsTypeFilter,
+                            onSelectType = { reportsTypeFilter = it },
+                            priorityFilter = reportsPriorityFilter,
+                            onSelectPriority = { reportsPriorityFilter = it },
+                            onOpenDecision = { decidingReport = it }
+                        )
+
+                        AdminTabKey.SEALS -> adminVerificationCenterTab(
+                            requests = verificationRequests,
+                            selectedFilter = verifFilter,
+                            onSelectFilter = { verifFilter = it },
+                            users = users,
+                            posts = posts,
+                            reels = reels,
+                            stories = stories,
+                            reports = reports,
+                            onOpenReview = { reviewingRequest = it },
+                            onOpenEvidence = { req ->
+                                viewModel.loadVerificationEvidence(req, isAdminAccess = true) { result ->
+                                    result.getOrNull()?.let { ev ->
+                                        evidencePreview = req to ev
+                                    }
+                                }
+                            },
+                            onDeleteEvidence = { req ->
+                                viewModel.deleteVerificationEvidence(req, isAdminAction = true)
+                            },
+                            onOpenHistory = { historyRequest = it }
+                        )
+
+                        AdminTabKey.USERS -> adminUsersManagementTab(
+                            users = users,
+                            userEmails = adminUserEmails,
+                            admins = admins,
+                            searchQuery = usersSearch,
+                            onSearchChange = { usersSearch = it },
+                            selectedFilter = usersFilter,
+                            onSelectFilter = { usersFilter = it },
+                            canSeals = canSeals,
+                            canManageRoles = isPrincipal,
+                            onViewProfile = { u -> onOpenUserProfile(u.uid.ifBlank { u.id }) },
+                            onOpenDetail = { detailUser = it },
+                            onManageBadge = { manualBadgeUser = it },
+                            onSuspendOrReactivate = { suspendTargetUser = it },
+                            onBanOrUnban = { banTargetUser = it },
+                            onManageRole = { selectedTabKey = AdminTabKey.TEAM }
+                        )
+
+                        AdminTabKey.POSTS -> adminPostsModerationTab(
+                            posts = posts,
+                            selectedFilter = postsFilter,
+                            onSelectFilter = { postsFilter = it },
+                            verifiedBadgeMap = verifiedBadgeMap,
+                            canHideContent = canHideContent,
+                            canDeletePosts = canDeletePosts,
+                            onToggleHidePost = { hidePostTarget = it },
+                            onDeletePost = { deletePostTarget = it }
+                        )
+
+                        AdminTabKey.REELS -> adminReelsTab(
+                            reels = reels,
+                            verifiedBadgeMap = verifiedBadgeMap,
+                            onDeleteReel = { deleteReelTarget = it }
+                        )
+
+                        AdminTabKey.STORIES -> adminStoriesTab(
+                            stories = stories,
+                            verifiedBadgeMap = verifiedBadgeMap,
+                            onDeleteStory = { deleteStoryTarget = it }
+                        )
+
+                        AdminTabKey.COMMENTS -> adminCommentsTab(
+                            commentsState = commentsState,
+                            verifiedBadgeMap = verifiedBadgeMap,
+                            onRefresh = { viewModel.refreshAdminComments() },
+                            onDeleteComment = { deleteCommentTarget = it }
+                        )
+
+                        AdminTabKey.SETTINGS -> adminPlatformSettingsTab(
+                            currentSettings = platformSettings,
+                            isPrincipalAdmin = isPrincipal,
+                            onSaveSettings = { viewModel.savePlatformSettings(it) },
+                            onOpenLegalDocs = { selectedTabKey = AdminTabKey.LEGAL_DOCS }
+                        )
+
+                        AdminTabKey.LEGAL_DOCS -> adminLegalDocumentsTab(
+                            isPrincipalAdmin = isPrincipal,
+                            documents = legalDocuments,
+                            allAcceptances = adminAcceptances,
+                            selectedHistoryDocId = selectedLegalHistoryDocId,
+                            versionsHistory = legalVersionsHistory,
+                            dataRequests = adminDataRequests,
+                            onSelectHistoryDoc = { viewModel.selectLegalHistoryDoc(it) },
+                            onEditDocument = { editingLegalDoc = it },
+                            onPreviewDocument = { previewingLegalDoc = it },
+                            onPreviewVersion = { ver ->
+                                previewingLegalDoc = LegalDocument(
+                                    id = ver.docId,
+                                    docId = ver.docId,
+                                    title = ver.title,
+                                    version = ver.version,
+                                    versionNumber = ver.versionNumber,
+                                    summary = ver.summary,
+                                    content = ver.content,
+                                    changelog = ver.changelog,
+                                    requiresReacceptance = ver.requiresReacceptance,
+                                    appName = ver.appName,
+                                    launchDate = ver.launchDate,
+                                    contactEmail = ver.contactEmail,
+                                    dpoEmail = ver.dpoEmail,
+                                    controllerName = ver.controllerName,
+                                    controllerDocument = ver.controllerDocument,
+                                    controllerAddress = ver.controllerAddress,
+                                    copyrightText = ver.copyrightText,
+                                    updatedByUid = ver.updatedByUid,
+                                    updatedByName = ver.updatedByName,
+                                    updatedByEmail = ver.updatedByEmail,
+                                    publishedAt = ver.publishedAt,
+                                    updatedAt = ver.publishedAt
+                                )
+                            },
+                            onRespondDataRequest = { req, status, note ->
+                                viewModel.adminUpdateDataRequest(req, status, note)
+                            }
+                        )
+
+                        AdminTabKey.TEAM -> adminTeamTab(
+                            currentAdmin = currentAdmin,
+                            admins = admins,
+                            invites = invites,
+                            users = users,
+                            onOpenInviteDialog = { showInviteDialog = true },
+                            onSendInviteEmail = { inv ->
+                                launchInviteMailIntent(context, inv.email, inv.role, viewModel.currentProfile.displayName)
+                            },
+                            onCancelInvite = { viewModel.cancelAdminInvite(it) },
+                            onEditMember = { editingMember = it },
+                            onRequestRemoveMember = { removingMember = it },
+                            onPromoteUser = { user, targetRole ->
+                                viewModel.adminAddModerator(user, targetRole, AdminPermission.defaultsForRole(targetRole))
+                            }
+                        )
+
+                        AdminTabKey.AUDIT -> adminAuditLogsTab(
+                            logs = auditLogs,
+                            onReviewLog = { reviewLogTarget = it }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Responsive layout: persistent sidebar on wide screens, ModalNavigationDrawer on phones
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isWide = maxWidth >= 840.dp
+            if (isWide && adminCheckState == AdminCheckState.AUTHORIZED) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    AdminSidebarContent(
+                        appName = platformSettings.appName.ifBlank { "Zuppy" },
+                        logoKey = platformSettings.logoKey.ifBlank { "mascot" },
+                        role = currentAdmin,
+                        email = viewModel.currentUser.email.orEmpty(),
+                        navItems = navItems,
+                        selectedKey = activeTabKey,
+                        onSelect = { selectedTabKey = it },
+                        modifier = Modifier.width(248.dp).fillMaxHeight()
+                    )
+                    VerticalDivider(color = MaterialTheme.colorScheme.outline)
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        mainContent(false)
+                    }
+                }
+            } else {
+                ModalNavigationDrawer(
+                    drawerState = drawerState,
+                    gesturesEnabled = adminCheckState == AdminCheckState.AUTHORIZED,
+                    drawerContent = {
+                        ModalDrawerSheet(
+                            drawerContainerColor = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.width(280.dp)
+                        ) {
+                            AdminSidebarContent(
+                                appName = platformSettings.appName.ifBlank { "Zuppy" },
+                                logoKey = platformSettings.logoKey.ifBlank { "mascot" },
+                                role = currentAdmin,
+                                email = viewModel.currentUser.email.orEmpty(),
+                                navItems = navItems,
+                                selectedKey = activeTabKey,
+                                onSelect = {
+                                    selectedTabKey = it
+                                    scope.launch { drawerState.close() }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                ) {
+                    mainContent(true)
+                }
+            }
+        }
+
+        // --- Dialogs ---
+        detailUser?.let { u ->
+            val uid = u.uid.ifBlank { u.id }
+            AdminUserDetailDialog(
+                user = u,
+                email = adminUserEmails[uid].orEmpty(),
+                adminRole = admins.firstOrNull { it.uid == uid },
+                onOpenLiveProfile = { onOpenUserProfile(uid) },
+                onDismiss = { detailUser = null }
+            )
+        }
+
+        suspendTargetUser?.let { u ->
+            AdminReasonActionDialog(
+                title = if (u.suspended || u.banned) "Reativar @${u.handle}?" else "Suspender @${u.handle}?",
+                subtitle = if (u.suspended || u.banned) "A conta voltará ao status ativo." else "Registre o motivo da suspensão na auditoria.",
+                confirmLabel = if (u.suspended || u.banned) "Reativar" else "Suspender",
+                destructive = !(u.suspended || u.banned),
+                onDismiss = { suspendTargetUser = null },
+                onConfirm = { reason ->
+                    viewModel.adminToggleSuspendUser(u, reason) { suspendTargetUser = null }
+                }
+            )
+        }
+
+        banTargetUser?.let { u ->
+            val willBan = !u.banned
+            AdminReasonActionDialog(
+                title = if (willBan) "Banir conta @${u.handle}?" else "Revogar banimento de @${u.handle}?",
+                subtitle = if (willBan) "O banimento exige justificativa obrigatória e fica registrado no histórico imutável." else "A conta poderá voltar a acessar o Zuppy.",
+                confirmLabel = if (willBan) "Banir conta" else "Desbanir",
+                requireReason = willBan,
+                destructive = willBan,
+                onDismiss = { banTargetUser = null },
+                onConfirm = { reason ->
+                    viewModel.adminBanUser(u, willBan, reason) { banTargetUser = null }
+                }
+            )
+        }
+
+        decidingReport?.let { rep ->
+            AdminReportDecisionDialog(
+                report = rep,
+                canHidePost = canHideContent || canDeletePosts,
+                onDismiss = { decidingReport = null },
+                onSubmit = { status, priority, note, hidePost ->
+                    viewModel.adminResolveReport(
+                        report = rep,
+                        status = status,
+                        priority = priority,
+                        resolutionNote = note,
+                        hideTargetPost = hidePost
+                    ) { decidingReport = null }
+                }
+            )
+        }
+
+        hidePostTarget?.let { p ->
+            AdminReasonActionDialog(
+                title = if (p.hidden) "Restaurar publicação?" else "Ocultar publicação?",
+                subtitle = "Autor: @${p.authorHandle}. A decisão será gravada na auditoria.",
+                confirmLabel = if (p.hidden) "Restaurar" else "Ocultar",
+                destructive = !p.hidden,
+                onDismiss = { hidePostTarget = null },
+                onConfirm = { reason ->
+                    viewModel.adminToggleHidePost(p, reason) { hidePostTarget = null }
+                }
+            )
+        }
+
+        deletePostTarget?.let { p ->
+            AdminReasonActionDialog(
+                title = "Remover publicação definitivamente?",
+                subtitle = "Autor: @${p.authorHandle}. Registre o motivo da remoção.",
+                confirmLabel = "Remover",
+                requireReason = true,
+                destructive = true,
+                onDismiss = { deletePostTarget = null },
+                onConfirm = { reason ->
+                    viewModel.adminDeletePost(p, reason) { deletePostTarget = null }
+                }
+            )
+        }
+
+        deleteReelTarget?.let { r ->
+            AdminReasonActionDialog(
+                title = "Remover Reel de @${r.authorHandle}?",
+                subtitle = "Registre o motivo da remoção na auditoria.",
+                confirmLabel = "Remover Reel",
+                requireReason = true,
+                destructive = true,
+                onDismiss = { deleteReelTarget = null },
+                onConfirm = { reason ->
+                    viewModel.adminDeleteReel(r.id, reason)
+                    deleteReelTarget = null
+                }
+            )
+        }
+
+        deleteStoryTarget?.let { s ->
+            AdminReasonActionDialog(
+                title = "Remover Story de @${s.authorHandle}?",
+                subtitle = "Registre o motivo da remoção na auditoria.",
+                confirmLabel = "Remover Story",
+                requireReason = true,
+                destructive = true,
+                onDismiss = { deleteStoryTarget = null },
+                onConfirm = { reason ->
+                    viewModel.adminDeleteStory(s.id, reason)
+                    deleteStoryTarget = null
+                }
+            )
+        }
+
+        deleteCommentTarget?.let { c ->
+            AdminReasonActionDialog(
+                title = "Remover comentário de @${c.authorHandle}?",
+                subtitle = "Registre o motivo da remoção (${c.parentLabel}).",
+                confirmLabel = "Remover",
+                requireReason = true,
+                destructive = true,
+                onDismiss = { deleteCommentTarget = null },
+                onConfirm = { reason ->
+                    viewModel.adminDeleteComment(c, reason)
+                    deleteCommentTarget = null
+                }
+            )
+        }
+
+        reviewLogTarget?.let { log ->
+            AdminReasonActionDialog(
+                title = "Revisar decisão (${log.action})",
+                subtitle = "Alvo: ${log.targetType} / ${log.targetId}. A revisão será registrada como um novo evento imutável.",
+                confirmLabel = "Registrar revisão",
+                requireReason = true,
+                onDismiss = { reviewLogTarget = null },
+                onConfirm = { note ->
+                    viewModel.adminLogModerationReview(log.targetType, log.targetId, log.action, note) {
+                        reviewLogTarget = null
+                    }
+                }
+            )
+        }
+
+        if (showInviteDialog) {
+            SendAdminInviteDialog(
+                onDismiss = { showInviteDialog = false },
+                onSend = { email, name, inviteRole, perms, openEmailApp ->
+                    viewModel.sendAdminInvite(email, name, inviteRole, perms) { cleanEmail ->
+                        showInviteDialog = false
+                        if (openEmailApp) {
+                            launchInviteMailIntent(context, cleanEmail, inviteRole, viewModel.currentProfile.displayName)
+                        }
+                    }
+                }
+            )
+        }
+
+        editingMember?.let { member ->
+            EditAdminMemberDialog(
+                member = member,
+                onDismiss = { editingMember = null },
+                onSave = { newRole, newStatus, newPerms ->
+                    viewModel.adminUpdateRole(member, newRole, newStatus, newPerms) { editingMember = null }
+                }
+            )
+        }
+
+        removingMember?.let { member ->
+            AlertDialog(
+                onDismissRequest = { removingMember = null },
+                title = { Text("Remover da Equipe Administrativa?") },
+                text = { Text("${member.displayName} (${roleDisplayName(member.role)}) perderá imediatamente o acesso ao Painel Administrativo.") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.adminRemoveModerator(member)
+                            removingMember = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AdminStatusDanger)
+                    ) { Text("Remover") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { removingMember = null }) { Text("Cancelar") }
+                }
+            )
+        }
+
+        editingLegalDoc?.let { doc ->
+            EditLegalDocumentDialog(
+                initialDoc = doc,
+                onDismiss = { editingLegalDoc = null },
+                onPublish = { updated ->
+                    viewModel.publishLegalDocument(updated) { editingLegalDoc = null }
+                }
+            )
+        }
+
+        reviewingRequest?.let { req ->
+            AdminVerificationReviewDialog(
+                request = req,
+                onDismiss = { reviewingRequest = null },
+                onSubmitDecision = { status, badge, reason, checklist, purgeDoc ->
+                    viewModel.adminReviewVerificationRequest(
+                        request = req,
+                        newStatus = status,
+                        grantedBadgeType = badge,
+                        decisionReason = reason,
+                        checklistKeys = checklist,
+                        purgeEvidenceNow = purgeDoc
+                    ) { reviewingRequest = null }
+                }
+            )
+        }
+
+        evidencePreview?.let { (req, ev) ->
+            AdminEvidencePreviewDialog(
+                request = req,
+                evidence = ev,
+                onDeleteLgpd = {
+                    viewModel.deleteVerificationEvidence(req, isAdminAction = true) { evidencePreview = null }
+                },
+                onDismiss = { evidencePreview = null }
+            )
+        }
+
+        historyRequest?.let { req ->
+            AdminVerificationHistoryDialog(
+                request = req,
+                historyFlow = remember(req.id) { viewModel.observeVerificationHistory(req.id, forAdmin = true) },
+                onDismiss = { historyRequest = null }
+            )
+        }
+
+        manualBadgeUser?.let { targetUser ->
+            AdminManualBadgeDialog(
+                user = targetUser,
+                onDismiss = { manualBadgeUser = null },
+                onSave = { verified, badgeType, reason ->
+                    viewModel.adminSetUserBadge(targetUser, verified, badgeType, reason) {
+                        manualBadgeUser = null
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminSidebarContent(
+    appName: String,
+    logoKey: String,
+    role: AdminRole?,
+    email: String,
+    navItems: List<AdminNavItem>,
+    selectedKey: AdminTabKey,
+    onSelect: (AdminTabKey) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.surface)
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ZuppyMediaImage(
+                mediaKey = logoKey,
+                contentDescription = appName,
+                modifier = Modifier.size(38.dp).clip(CircleShape)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(appName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                Text("Central Admin", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        if (role != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.AdminPanelSettings, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        Text(roleDisplayName(role.role), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
+                    Text(
+                        text = email,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        val sections = navItems.groupBy { it.key.section }
+        sections.forEach { (sectionName, itemsInSection) ->
+            Text(
+                text = sectionName.uppercase(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 8.dp, top = 10.dp, bottom = 4.dp)
+            )
+            itemsInSection.forEach { item ->
+                val selected = selectedKey == item.key
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(item.key) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = item.key.icon,
+                            contentDescription = null,
+                            tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Text(
+                            text = item.key.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (item.badgeCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) Color.White else AdminStatusDanger)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = item.badgeCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}

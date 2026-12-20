@@ -1,0 +1,358 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.Reel
+import com.example.data.UiState
+import com.example.ui.ZuppyViewModel
+import com.example.ui.components.EmptyStateCard
+import com.example.data.VerificationBadgeType
+import com.example.data.buildVerifiedBadgeMap
+import com.example.ui.components.BadgeMeaningDialog
+import com.example.ui.components.VerifiedBadge
+import com.example.ui.components.ZuppyAvatar
+import com.example.ui.components.ZuppyMediaImage
+import com.example.ui.theme.ZuppyBrandBrush
+import com.example.ui.theme.ZuppyCoral
+import com.example.ui.theme.ZuppyMint
+
+@Composable
+fun ReelsScreen(
+    viewModel: ZuppyViewModel,
+    onOpenCreateReel: () -> Unit,
+    onOpenProfile: (String) -> Unit
+) {
+    val reelsState by viewModel.reelsState.collectAsStateWithLifecycle()
+    val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
+    val followsState by viewModel.followsState.collectAsStateWithLifecycle()
+    val usersState by viewModel.usersState.collectAsStateWithLifecycle()
+
+    val follows = (followsState as? UiState.Success)?.data.orEmpty()
+    val users = (usersState as? UiState.Success)?.data.orEmpty()
+    val verifiedBadgeMap = remember(users) { buildVerifiedBadgeMap(users) }
+    var commentingReel by remember { mutableStateOf<Reel?>(null) }
+    var inspectingBadge by remember { mutableStateOf<Pair<VerificationBadgeType, String>?>(null) }
+
+    when (val state = reelsState) {
+        is UiState.Loading -> {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = ZuppyCoral)
+            }
+        }
+
+        is UiState.Error -> {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                EmptyStateCard(
+                    icon = Icons.Rounded.PlayCircle,
+                    title = "Erro ao carregar Reels",
+                    subtitle = state.message
+                )
+            }
+        }
+
+        is UiState.Success -> {
+            val reels = state.data
+            if (reels.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = 80.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    EmptyStateCard(
+                        icon = Icons.Rounded.PlayCircle,
+                        title = "Zuppy Reels",
+                        subtitle = "Crie o primeiro vídeo curto vertical com música e acompanhe visualizações em tempo real."
+                    ) {
+                        Button(onClick = onOpenCreateReel, shape = RoundedCornerShape(16.dp)) {
+                            Text("Publicar primeiro Reel")
+                        }
+                    }
+                }
+            } else {
+                val pagerState = rememberPagerState(pageCount = { reels.size })
+                val discTransition = rememberInfiniteTransition(label = "disc")
+                val discRotation by discTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(4200, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "rotation"
+                )
+
+                VerticalPager(
+                    state = pagerState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                ) { page ->
+                    val reel = reels[page]
+                    val isLiked = reel.id in likedReelIds
+                    val isFollowing = follows.any {
+                        it.followerId == viewModel.currentUserId && it.targetId == reel.authorId
+                    }
+                    val targetProfile = users.firstOrNull { it.uid == reel.authorId }
+
+                    LaunchedEffect(reel.id, pagerState.currentPage) {
+                        if (pagerState.currentPage == page) {
+                            viewModel.markReelViewed(reel.id)
+                        }
+                    }
+
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        ZuppyMediaImage(
+                            mediaKey = reel.mediaKey,
+                            contentDescription = reel.caption,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.Black.copy(alpha = 0.3f),
+                                            Color.Transparent,
+                                            Color.Black.copy(alpha = 0.85f)
+                                        )
+                                    )
+                                )
+                        )
+
+                        // Views indicator at top
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 16.dp, end = 16.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Visibility, null, tint = ZuppyMint, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = "${reel.viewsCount} views",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+
+                        // Right action column
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 12.dp, bottom = 104.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                IconButton(
+                                    onClick = { viewModel.toggleLikeReel(reel) },
+                                    modifier = Modifier.testTag("like_reel_${reel.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                        contentDescription = "Curtir Reel",
+                                        tint = if (isLiked) ZuppyCoral else Color.White,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                                Text("${reel.likesCount}", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                IconButton(onClick = { commentingReel = reel }) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ChatBubbleOutline,
+                                        contentDescription = "Comentar Reel",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                                Text("${reel.commentsCount}", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                            }
+                            IconButton(onClick = { viewModel.sharePost(com.example.data.Post(id = reel.id)) }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Share,
+                                    contentDescription = "Compartilhar Reel",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .rotate(discRotation)
+                                    .clip(CircleShape)
+                                    .background(ZuppyBrandBrush)
+                                    .padding(8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        // Bottom creator & audio info
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth(0.78f)
+                                .padding(start = 16.dp, bottom = 104.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                ZuppyAvatar(
+                                    avatarKey = reel.authorAvatarKey,
+                                    displayName = reel.authorName,
+                                    size = 40.dp,
+                                    onClick = { onOpenProfile(reel.authorId) }
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.clickable { onOpenProfile(reel.authorId) }
+                                ) {
+                                    Text(
+                                        text = "@${reel.authorHandle}",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    val reelBadge = verifiedBadgeMap[reel.authorId]
+                                    if (reelBadge != null) {
+                                        VerifiedBadge(
+                                            badgeType = reelBadge,
+                                            size = 16.dp,
+                                            onClick = { inspectingBadge = reelBadge to "@${reel.authorHandle}" }
+                                        )
+                                    }
+                                }
+                                if (reel.authorId != viewModel.currentUserId && targetProfile != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (isFollowing) Color.White.copy(alpha = 0.25f) else ZuppyCoral,
+                                        modifier = Modifier.clickable {
+                                            viewModel.toggleFollow(targetProfile, isFollowing)
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (isFollowing) "Seguindo" else "Seguir",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (reel.caption.isNotBlank()) {
+                                Text(
+                                    text = reel.caption,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 3
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.Black.copy(alpha = 0.55f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.MusicNote, null, tint = ZuppyMint, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = "${reel.musicTitle} · ${reel.musicArtist}",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    commentingReel?.let { reel ->
+        CommentsSheet(
+            title = "Comentários do Reel",
+            commentsFlow = remember(reel.id) { viewModel.observeReelComments(reel.id) },
+            verifiedBadgeMap = verifiedBadgeMap,
+            onDismiss = { commentingReel = null },
+            onSend = { viewModel.addReelComment(reel, it) }
+        )
+    }
+
+    inspectingBadge?.let { (badge, owner) ->
+        BadgeMeaningDialog(
+            badgeType = badge,
+            ownerName = owner,
+            onDismiss = { inspectingBadge = null }
+        )
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Zuppy",
+  "description": "Rede social Zuppy com feed, carrossel, stories, Reels, mensagens em tempo real, notificações, descoberta e painel administrativo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

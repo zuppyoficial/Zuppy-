@@ -1,0 +1,486 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public profile metadata for a Zuppy user (no PII such as email).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "displayName": { "type": "string", "description": "User display name (1..60 chars)." },
+        "handle": { "type": "string", "description": "Unique lowercase handle without @ (2..30 chars)." },
+        "bio": { "type": "string", "description": "Profile biography (0..240 chars)." },
+        "avatarKey": { "type": "string", "description": "Avatar drawable key or photo URI/URL." },
+        "coverKey": { "type": "string", "description": "Cover banner drawable key or photo URI/URL." },
+        "privateAccount": { "type": "boolean", "description": "Whether the account is private." },
+        "verified": { "type": "boolean", "description": "Admin-managed verification badge flag." },
+        "badgeType": { "type": "string", "enum": ["NONE", "VERIFIED", "CREATOR", "OFFICIAL"], "description": "Admin-managed seal category." },
+        "online": { "type": "boolean", "description": "Presence indicator for DMs." },
+        "suspended": { "type": "boolean", "description": "Admin-managed suspension status." },
+        "followersCount": { "type": "integer", "description": "Non-negative followers count." },
+        "followingCount": { "type": "integer", "description": "Non-negative following count." },
+        "postsCount": { "type": "integer", "description": "Non-negative posts count." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["uid", "displayName", "handle", "privateAccount", "verified", "online", "suspended", "followersCount", "followingCount", "postsCount", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Private PII and safety preferences isolated to owner or admin.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "description": "User email address." },
+        "blockedUserIds": { "type": "array", "description": "Blocked user UIDs (max 50)." },
+        "restrictedUserIds": { "type": "array", "description": "Restricted user UIDs (max 50)." },
+        "savedPostIds": { "type": "array", "description": "Saved/bookmarked post IDs (max 200)." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["blockedUserIds", "restrictedUserIds", "savedPostIds", "updatedAt"]
+    },
+    "Follow": {
+      "title": "Follow",
+      "description": "Follow edge document keyed by followerId_targetId.",
+      "type": "object",
+      "properties": {
+        "followerId": { "type": "string" },
+        "targetId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerId", "targetId", "createdAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Feed post supporting single photo, video marker, or multi-slide carousel.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorHandle": { "type": "string" },
+        "authorAvatarKey": { "type": "string" },
+        "caption": { "type": "string" },
+        "hashtags": { "type": "array" },
+        "taggedUsers": { "type": "array" },
+        "location": { "type": "string" },
+        "mediaKeys": { "type": "array" },
+        "mediaType": { "type": "string", "enum": ["PHOTO", "CAROUSEL", "VIDEO"] },
+        "likesCount": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "sharesCount": { "type": "integer" },
+        "hidden": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorHandle", "mediaKeys", "mediaType", "likesCount", "commentsCount", "sharesCount", "hidden", "createdAt", "updatedAt"]
+    },
+    "Like": {
+      "title": "Like",
+      "description": "Per-user like record inside posts or reels.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "createdAt"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "Comment document on a post or reel.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorHandle": { "type": "string" },
+        "authorAvatarKey": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorHandle", "text", "createdAt"]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "24-hour story or permanent profile highlight.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorHandle": { "type": "string" },
+        "authorAvatarKey": { "type": "string" },
+        "mediaKey": { "type": "string" },
+        "caption": { "type": "string" },
+        "highlightTitle": { "type": "string" },
+        "permanentHighlight": { "type": "boolean" },
+        "viewsCount": { "type": "integer" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorHandle", "mediaKey", "permanentHighlight", "viewsCount", "expiresAt", "createdAt"]
+    },
+    "StoryView": {
+      "title": "StoryView",
+      "description": "Viewer tracking and emoji reaction for a story.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "viewerName": { "type": "string" },
+        "viewerHandle": { "type": "string" },
+        "reactionEmoji": { "type": "string" },
+        "viewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "viewerName", "viewerHandle", "viewedAt"]
+    },
+    "Reel": {
+      "title": "Reel",
+      "description": "Short vertical video item in Zuppy Reels.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorHandle": { "type": "string" },
+        "authorAvatarKey": { "type": "string" },
+        "mediaKey": { "type": "string" },
+        "caption": { "type": "string" },
+        "musicTitle": { "type": "string" },
+        "musicArtist": { "type": "string" },
+        "viewsCount": { "type": "integer" },
+        "likesCount": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "sharesCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorHandle", "mediaKey", "musicTitle", "musicArtist", "viewsCount", "likesCount", "commentsCount", "sharesCount", "createdAt"]
+    },
+    "Chat": {
+      "title": "Chat",
+      "description": "Private 1:1 conversation thread.",
+      "type": "object",
+      "properties": {
+        "participantIds": { "type": "array" },
+        "userAId": { "type": "string" },
+        "userAName": { "type": "string" },
+        "userAHandle": { "type": "string" },
+        "userAAvatarKey": { "type": "string" },
+        "userBId": { "type": "string" },
+        "userBName": { "type": "string" },
+        "userBHandle": { "type": "string" },
+        "userBAvatarKey": { "type": "string" },
+        "lastMessageText": { "type": "string" },
+        "lastMessageType": { "type": "string", "enum": ["TEXT", "PHOTO", "AUDIO", "STICKER"] },
+        "lastSenderId": { "type": "string" },
+        "unreadBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantIds", "userAId", "userAName", "userBId", "userBName", "lastMessageText", "lastMessageType", "lastSenderId", "unreadBy", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message inside a private chat with denormalized participantIds.",
+      "type": "object",
+      "properties": {
+        "participantIds": { "type": "array" },
+        "senderId": { "type": "string" },
+        "text": { "type": "string" },
+        "mediaKey": { "type": "string" },
+        "messageType": { "type": "string", "enum": ["TEXT", "PHOTO", "AUDIO", "STICKER"] },
+        "seen": { "type": "boolean" },
+        "audioDurationSec": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantIds", "senderId", "messageType", "seen", "audioDurationSec", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Automatic user notification for social interactions.",
+      "type": "object",
+      "properties": {
+        "recipientId": { "type": "string" },
+        "actorId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorHandle": { "type": "string" },
+        "actorAvatarKey": { "type": "string" },
+        "type": { "type": "string", "enum": ["FOLLOW", "LIKE", "COMMENT", "REPLY", "TAG", "MESSAGE", "STORY_MENTION"] },
+        "message": { "type": "string" },
+        "targetId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientId", "actorId", "actorName", "actorHandle", "type", "message", "read", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Content or user report managed by administrators.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["POST", "REEL", "USER", "STORY", "COMMENT"] },
+        "targetId": { "type": "string" },
+        "reason": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "REVIEWED", "REMOVED", "DISMISSED"] },
+        "resolvedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetType", "targetId", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Registry of platform administrators and moderators with granular RBAC permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "avatarKey": { "type": "string" },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "MODERATOR"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "permissions": { "type": "array" },
+        "addedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastAccessAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "addedBy", "createdAt"]
+    },
+    "AdminInvite": {
+      "title": "AdminInvite",
+      "description": "Email-keyed administrative invitation requiring verified Google account acceptance.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "inviteeName": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "MODERATOR"] },
+        "permissions": { "type": "array" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "CANCELLED", "DECLINED"] },
+        "invitedBy": { "type": "string" },
+        "invitedByName": { "type": "string" },
+        "acceptedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "permissions", "status", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "VerificationRequest": {
+      "title": "VerificationRequest",
+      "description": "User request for a Zuppy verification seal (VERIFIED, CREATOR, or OFFICIAL) reviewed by authorized admins.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "handle": { "type": "string" },
+        "avatarKey": { "type": "string" },
+        "fullName": { "type": "string" },
+        "badgeType": { "type": "string", "enum": ["VERIFIED", "CREATOR", "OFFICIAL"] },
+        "category": { "type": "string", "enum": ["CRIADOR", "MARCA", "ARTISTA", "IMPRENSA", "COMUNIDADE", "ORGANIZACAO", "FIGURA_PUBLICA"] },
+        "justification": { "type": "string" },
+        "contactEmail": { "type": "string" },
+        "emailVerified": { "type": "boolean" },
+        "contactPhone": { "type": "string" },
+        "officialLinks": { "type": "array" },
+        "hasEvidence": { "type": "boolean" },
+        "evidenceStatus": { "type": "string", "enum": ["NONE", "ATTACHED", "DELETED_LGPD"] },
+        "evidenceRetentionDays": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING", "NEEDS_INFO", "APPROVED", "REJECTED", "REVOKED"] },
+        "reviewedBy": { "type": "string" },
+        "reviewerName": { "type": "string" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "decisionReason": { "type": "string" },
+        "additionalInfoRequested": { "type": "string" },
+        "userResponse": { "type": "string" },
+        "reviewChecklist": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "handle", "category", "justification", "status", "createdAt", "updatedAt"]
+    },
+    "VerificationEvidence": {
+      "title": "VerificationEvidence",
+      "description": "Protected verification supporting document accessible strictly by owner or MANAGE_VERIFICATIONS admins with LGPD retention expiry.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "fileName": { "type": "string" },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp", "application/pdf"] },
+        "sizeBytes": { "type": "integer" },
+        "dataBase64": { "type": "string" },
+        "retentionDays": { "type": "integer" },
+        "retentionExpiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "fileName", "mimeType", "sizeBytes", "dataBase64", "retentionDays", "retentionExpiresAt", "createdAt"]
+    },
+    "VerificationHistoryEntry": {
+      "title": "VerificationHistoryEntry",
+      "description": "Immutable transition and decision log for a verification request.",
+      "type": "object",
+      "properties": {
+        "requestOwnerUid": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string", "enum": ["USER", "ADMIN", "SUPER_ADMIN", "MODERATOR"] },
+        "action": { "type": "string", "enum": ["SUBMITTED", "RESUBMITTED", "APPROVED", "REJECTED", "NEEDS_INFO", "REVOKED", "DOC_DELETED"] },
+        "previousStatus": { "type": "string" },
+        "newStatus": { "type": "string" },
+        "badgeType": { "type": "string" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestOwnerUid", "actorUid", "actorName", "actorRole", "action", "createdAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Owner-only privacy, notifications, theme, security, activity, archive, and favorites preferences.",
+      "type": "object",
+      "properties": {
+        "commentsControl": { "type": "string", "enum": ["TODOS", "SEGUIDORES", "NINGUEM"] },
+        "tagsControl": { "type": "string", "enum": ["TODOS", "SEGUIDORES", "NINGUEM"] },
+        "messagesControl": { "type": "string", "enum": ["TODOS", "SEGUIDORES", "SOLICITACOES"] },
+        "followerApprovalRequired": { "type": "boolean" },
+        "hideStoryFromUserIds": { "type": "array" },
+        "notificationsEnabled": { "type": "boolean" },
+        "notifyLikes": { "type": "boolean" },
+        "notifyComments": { "type": "boolean" },
+        "notifyFollows": { "type": "boolean" },
+        "notifyMessages": { "type": "boolean" },
+        "dailyTimeLimitMinutes": { "type": "integer" },
+        "contentPreferences": { "type": "array" },
+        "language": { "type": "string", "enum": ["pt-BR", "en", "es"] },
+        "themeMode": { "type": "string", "enum": ["DARK", "LIGHT"] },
+        "twoFactorEnabled": { "type": "boolean" },
+        "securityAlertsEnabled": { "type": "boolean" },
+        "favoriteUserIds": { "type": "array" },
+        "savedReelIds": { "type": "array" },
+        "archivedPostIds": { "type": "array" },
+        "archivedStoryIds": { "type": "array" },
+        "likedPostIds": { "type": "array" },
+        "commentedHistory": { "type": "array" },
+        "searchHistory": { "type": "array" },
+        "visitedLinks": { "type": "array" },
+        "loginHistory": { "type": "array" },
+        "deactivated": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["commentsControl", "tagsControl", "messagesControl", "themeMode", "language", "updatedAt"]
+    },
+    "SavedCollection": {
+      "title": "SavedCollection",
+      "description": "User-created custom saved collection of posts and Reels.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "postIds": { "type": "array" },
+        "reelIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "postIds", "reelIds", "createdAt", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable server-timestamped log of administrator moderation actions.",
+      "type": "object",
+      "properties": {
+        "adminUid": { "type": "string" },
+        "adminName": { "type": "string" },
+        "adminEmail": { "type": "string" },
+        "action": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adminUid", "adminName", "action", "targetType", "targetId", "details", "createdAt"]
+    },
+    "LegalDocument": {
+      "title": "LegalDocument",
+      "description": "Active official Terms of Use, Privacy Policy (LGPD), or About Zuppy document.",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string", "enum": ["terms_of_use", "privacy_policy", "about_zuppy"] },
+        "title": { "type": "string" },
+        "version": { "type": "string" },
+        "versionNumber": { "type": "integer" },
+        "summary": { "type": "string" },
+        "content": { "type": "string" },
+        "changelog": { "type": "string" },
+        "requiresReacceptance": { "type": "boolean" },
+        "appName": { "type": "string" },
+        "launchDate": { "type": "string" },
+        "contactEmail": { "type": "string" },
+        "dpoEmail": { "type": "string" },
+        "controllerName": { "type": "string" },
+        "controllerDocument": { "type": "string" },
+        "controllerAddress": { "type": "string" },
+        "copyrightText": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "updatedByName": { "type": "string" },
+        "updatedByEmail": { "type": "string" },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docId", "title", "version", "versionNumber", "content", "requiresReacceptance", "updatedByUid", "updatedByName", "publishedAt", "updatedAt"]
+    },
+    "LegalAcceptance": {
+      "title": "LegalAcceptance",
+      "description": "Immutable record of user acceptance, privacy acknowledgment, or optional consent.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "userName": { "type": "string" },
+        "docId": { "type": "string", "enum": ["terms_of_use", "privacy_policy", "about_zuppy"] },
+        "version": { "type": "string" },
+        "versionNumber": { "type": "integer" },
+        "kind": { "type": "string", "enum": ["REQUIRED_TERMS", "PRIVACY_ACKNOWLEDGMENT", "OPTIONAL_COMMUNICATIONS"] },
+        "optionalConsentGranted": { "type": "boolean" },
+        "acceptedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "docId", "version", "versionNumber", "kind", "optionalConsentGranted", "acceptedAt"]
+    },
+    "DataRequest": {
+      "title": "DataRequest",
+      "description": "LGPD user request for data access, correction, account deletion, or privacy contact.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "userName": { "type": "string" },
+        "requestType": { "type": "string", "enum": ["ACCESS_DATA", "CORRECT_DATA", "DELETE_ACCOUNT", "PRIVACY_CONTACT"] },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "IN_REVIEW", "COMPLETED", "REJECTED"] },
+        "responseNote": { "type": "string" },
+        "resolvedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "requestType", "details", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Public user profiles without PII." },
+    "/users/{userId}/private/{docId}": { "schema": { "$ref": "#/entities/UserPrivateInfo" }, "description": "Owner/admin private PII, saved posts, and safety lists." },
+    "/follows/{followId}": { "schema": { "$ref": "#/entities/Follow" }, "description": "Follow relationships keyed by followerId_targetId." },
+    "/posts/{postId}": { "schema": { "$ref": "#/entities/Post" }, "description": "Feed posts and carousels." },
+    "/posts/{postId}/likes/{userId}": { "schema": { "$ref": "#/entities/Like" }, "description": "Post likes." },
+    "/posts/{postId}/comments/{commentId}": { "schema": { "$ref": "#/entities/Comment" }, "description": "Post comments." },
+    "/stories/{storyId}": { "schema": { "$ref": "#/entities/Story" }, "description": "24h stories and permanent highlights." },
+    "/stories/{storyId}/views/{userId}": { "schema": { "$ref": "#/entities/StoryView" }, "description": "Story views and emoji reactions." },
+    "/reels/{reelId}": { "schema": { "$ref": "#/entities/Reel" }, "description": "Zuppy Reels vertical videos." },
+    "/reels/{reelId}/likes/{userId}": { "schema": { "$ref": "#/entities/Like" }, "description": "Reel likes." },
+    "/reels/{reelId}/comments/{commentId}": { "schema": { "$ref": "#/entities/Comment" }, "description": "Reel comments." },
+    "/chats/{chatId}": { "schema": { "$ref": "#/entities/Chat" }, "description": "Private DM conversation threads." },
+    "/chats/{chatId}/messages/{messageId}": { "schema": { "$ref": "#/entities/ChatMessage" }, "description": "Private DM messages." },
+    "/notifications/{notifId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Automatic notifications." },
+    "/reports/{reportId}": { "schema": { "$ref": "#/entities/Report" }, "description": "Safety reports for admin review." },
+    "/admins/{adminUid}": { "schema": { "$ref": "#/entities/AdminRole" }, "description": "Platform administrators registry." },
+    "/verificationRequests/{requestId}": { "schema": { "$ref": "#/entities/VerificationRequest" }, "description": "Authenticity and verification badge requests." },
+    "/verificationRequests/{requestId}/evidence/{docId}": { "schema": { "$ref": "#/entities/VerificationEvidence" }, "description": "Protected supporting documents with LGPD retention." },
+    "/verificationRequests/{requestId}/history/{entryId}": { "schema": { "$ref": "#/entities/VerificationHistoryEntry" }, "description": "Immutable verification decision history." },
+    "/users/{userId}/settings/{docId}": { "schema": { "$ref": "#/entities/UserSettings" }, "description": "Owner-only privacy, appearance, security, activity, and favorites preferences." },
+    "/users/{userId}/collections/{collectionId}": { "schema": { "$ref": "#/entities/SavedCollection" }, "description": "Owner-only custom saved post and Reel collections." },
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AdminAuditLog" }, "description": "Immutable administrator action audit trail." },
+    "/adminInvites/{inviteId}": { "schema": { "$ref": "#/entities/AdminInvite" }, "description": "Duplicate-proof email invitations for secondary admins and moderators." },
+    "/legalDocuments/{docId}": { "schema": { "$ref": "#/entities/LegalDocument" }, "description": "Active official Terms of Use, Privacy Policy (LGPD), and About Zuppy documents." },
+    "/legalDocuments/{docId}/versions/{versionId}": { "schema": { "$ref": "#/entities/LegalDocument" }, "description": "Immutable archive of all previously published legal document versions." },
+    "/legalAcceptances/{acceptanceId}": { "schema": { "$ref": "#/entities/LegalAcceptance" }, "description": "Immutable records of user acceptance, privacy acknowledgment, and optional consents." },
+    "/dataRequests/{requestId}": { "schema": { "$ref": "#/entities/DataRequest" }, "description": "LGPD data access, correction, account deletion, and privacy contact requests." }
+  }
+}

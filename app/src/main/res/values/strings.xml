@@ -1,0 +1,37 @@
+<resources>
+    <string name="app_name">Zuppy</string>
+    <string name="tagline">Compartilhe momentos, crie conexões.</string>
+    <string name="nav_feed">Início</string>
+    <string name="nav_discover">Explorar</string>
+    <string name="nav_reels">Reels</string>
+    <string name="nav_messages">Mensagens</string>
+    <string name="nav_profile">Perfil</string>
+    <string name="sign_in_google">Entrar com Google</string>
+    <string name="sign_out">Sair da conta</string>
+    <string name="create_new">Criar</string>
+    <string name="notifications_title">Notificações</string>
+    <string name="admin_panel_title">Painel Admin</string>
+    <string name="security_title">Segurança e Privacidade</string>
+    <string name="edit_profile">Editar perfil</string>
+    <string name="empty_feed_title">Seu feed Zuppy começa aqui</string>
+    <string name="empty_feed_desc">Publique sua primeira foto, carrossel ou carregue destaques iniciais da comunidade.</string>
+    <string name="cd_zuppy_mascot">Mascote Zuppy</string>
+    <string name="cd_back">Voltar</string>
+    <string name="cd_create">Nova publicação</string>
+    <string name="cd_notifications">Abrir notificações</string>
+    <string name="cd_admin">Abrir painel administrativo</string>
+    <string name="cd_like">Curtir</string>
+    <string name="cd_comment">Comentar</string>
+    <string name="cd_share">Compartilhar</string>
+    <string name="cd_save">Salvar publicação</string>
+    <string name="cd_more_options">Mais opções</string>
+    <string name="cd_send">Enviar</string>
+    <string name="cd_pick_media">Escolher foto da galeria</string>
+    <string name="cd_verified">Conta verificada</string>
+    <string name="cd_menu">Abrir menu</string>
+    <string name="cd_change_brand_icon">Trocar ícone do Zuppy</string>
+    <string name="menu_title">Menu Zuppy</string>
+    <string name="verification_station_title">Selo de Autenticidade</string>
+    <string name="verification_station_menu">Selo de Autenticidade e Verificado</string>
+    <string name="change_brand_icon_title">Ícone ao lado de Zuppy</string>
+</resources>
