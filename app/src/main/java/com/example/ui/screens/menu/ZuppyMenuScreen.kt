@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SupervisorAccount
+import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -37,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
@@ -67,10 +69,12 @@ import com.example.ui.theme.ZuppyViolet
 @Composable
 fun ZuppyMenuScreen(
     viewModel: ZuppyViewModel,
+    savedAccountsCount: Int = 0,
     onClose: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenAdmin: () -> Unit,
-    onOpenVerification: () -> Unit
+    onOpenVerification: () -> Unit,
+    onSwitchAccount: () -> Unit = {}
 ) {
     val backStack = remember { mutableStateListOf(ZuppyMenuRoute.HOME) }
     val currentRoute = backStack.lastOrNull() ?: ZuppyMenuRoute.HOME
@@ -98,6 +102,18 @@ fun ZuppyMenuScreen(
     val legalDocuments by viewModel.legalDocumentsState.collectAsStateWithLifecycle()
     val acceptancesState by viewModel.userAcceptancesState.collectAsStateWithLifecycle()
     val userDataRequests by viewModel.userDataRequestsState.collectAsStateWithLifecycle()
+    val supportTicketsState by viewModel.userSupportTicketsState.collectAsStateWithLifecycle()
+    val pendingSupportTicketId by viewModel.pendingSupportTicketId.collectAsStateWithLifecycle()
+    val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val pendingAdminInvite by viewModel.pendingAdminInvite.collectAsStateWithLifecycle()
+    val canSeeAdmin = isAdmin || pendingAdminInvite != null
+    val unreadSupportCount = (supportTicketsState as? UiState.Success)?.data.orEmpty().count { it.unreadByUser }
+
+    LaunchedEffect(pendingSupportTicketId) {
+        if (!pendingSupportTicketId.isNullOrBlank()) {
+            navigateTo(ZuppyMenuRoute.HELP)
+        }
+    }
 
     val profile = (usersState as? UiState.Success)?.data
         ?.firstOrNull { it.uid == viewModel.currentUserId } ?: viewModel.currentProfile
@@ -290,15 +306,17 @@ fun ZuppyMenuScreen(
                                 tag = "menu_verification_station",
                                 onClick = onOpenVerification
                             )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            MenuNavRow(
-                                icon = Icons.Rounded.AdminPanelSettings,
-                                title = "Painel Administrativo",
-                                subtitle = "Moderação, denúncias e estatísticas",
-                                accent = ZuppyAmber,
-                                tag = "menu_admin_panel",
-                                onClick = onOpenAdmin
-                            )
+                            if (canSeeAdmin) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                MenuNavRow(
+                                    icon = Icons.Rounded.AdminPanelSettings,
+                                    title = "Painel Administrativo",
+                                    subtitle = "Moderação, denúncias e estatísticas",
+                                    accent = ZuppyAmber,
+                                    tag = "menu_admin_panel",
+                                    onClick = onOpenAdmin
+                                )
+                            }
                         }
                     }
 
@@ -309,7 +327,11 @@ fun ZuppyMenuScreen(
                             MenuNavRow(
                                 icon = Icons.AutoMirrored.Rounded.HelpOutline,
                                 title = "Ajuda",
-                                subtitle = "Central, denúncias, diretrizes e termos",
+                                subtitle = if (unreadSupportCount > 0) {
+                                    "$unreadSupportCount nova(s) resposta(s) do suporte"
+                                } else {
+                                    "Central, denúncias, diretrizes e termos"
+                                },
                                 accent = ZuppyCoral,
                                 tag = "menu_help",
                                 onClick = { navigateTo(ZuppyMenuRoute.HELP) }
@@ -329,6 +351,19 @@ fun ZuppyMenuScreen(
                     item {
                         Spacer(modifier = Modifier.height(10.dp))
                         MenuGroupCard {
+                            MenuNavRow(
+                                icon = Icons.Rounded.SwitchAccount,
+                                title = "Alterar conta",
+                                subtitle = if (savedAccountsCount > 0) {
+                                    "$savedAccountsCount outra(s) conta(s) já logada(s) neste dispositivo"
+                                } else {
+                                    "Adicionar ou trocar para outra conta Google"
+                                },
+                                accent = ZuppyMint,
+                                tag = "menu_switch_account",
+                                onClick = onSwitchAccount
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             MenuNavRow(
                                 icon = Icons.AutoMirrored.Rounded.Logout,
                                 title = "Sair da conta",

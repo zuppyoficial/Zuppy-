@@ -30,6 +30,7 @@ import {
   writeBatch,
   serverTimestamp,
   increment,
+  arrayUnion,
   arrayRemove,
   Timestamp
 } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
@@ -63,12 +64,18 @@ export async function consumeRedirectAuth() {
   }
 }
 
-export async function signInWithGoogle() {
+export async function signInWithGoogle(loginHint = "") {
+  const provider = new GoogleAuthProvider();
+  const params = { prompt: "select_account" };
+  if (loginHint && String(loginHint).trim()) {
+    params.login_hint = String(loginHint).trim();
+  }
+  provider.setCustomParameters(params);
   try {
-    return await signInWithPopup(auth, googleProvider);
+    return await signInWithPopup(auth, provider);
   } catch (err) {
     if (err?.code === "auth/popup-blocked") {
-      await signInWithRedirect(auth, googleProvider);
+      await signInWithRedirect(auth, provider);
       return null;
     }
     throw err;
@@ -369,12 +376,18 @@ export async function isReelLikedBy(reelId, uid) {
   return snap.exists();
 }
 
-export async function createPost({ author, caption, location, mediaKeys }) {
+export async function createPost({ author, caption, location, mediaKeys, pollQuestion = "", pollOptions = [] }) {
   const cleanCaption = String(caption || "").trim().slice(0, 1000);
   const safeMedia = (Array.isArray(mediaKeys) ? mediaKeys : [])
     .filter(Boolean)
     .slice(0, 5);
   const finalMedia = safeMedia.length ? safeMedia : ["rooftop"];
+  const cleanPollQ = String(pollQuestion || "").trim().slice(0, 160);
+  const cleanPollOpts = (Array.isArray(pollOptions) ? pollOptions : [])
+    .map((o) => String(o || "").trim().slice(0, 60))
+    .filter(Boolean)
+    .slice(0, 4);
+  const hasValidPoll = cleanPollQ.length >= 3 && cleanPollOpts.length >= 2;
   const payload = {
     authorId: author.uid,
     authorName: String(author.displayName || "Usuário Zuppy").slice(0, 60),
@@ -390,6 +403,9 @@ export async function createPost({ author, caption, location, mediaKeys }) {
     commentsCount: 0,
     sharesCount: 0,
     hidden: false,
+    pinned: false,
+    pollQuestion: hasValidPoll ? cleanPollQ : "",
+    pollOptions: hasValidPoll ? cleanPollOpts : [],
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   };
@@ -399,6 +415,41 @@ export async function createPost({ author, caption, location, mediaKeys }) {
     postsCount: increment(1),
     updatedAt: serverTimestamp()
   }).catch(() => {});
+}
+
+export async function togglePostPinned(postId, pinned) {
+  await updateDoc(doc(db, "posts", postId), {
+    pinned: Boolean(pinned),
+    updatedAt: serverTimestamp()
+  });
+}
+
+export function observePollVotes(postId, onUpdate) {
+  return onSnapshot(
+    collection(db, "posts", postId, "pollVotes"),
+    (snap) => onUpdate(mapDocs(snap)),
+    () => onUpdate([])
+  );
+}
+
+export async function voteOnPoll(postId, uid, optionIndex) {
+  const safeIdx = Math.max(0, Math.min(3, Number(optionIndex || 0)));
+  await setDoc(doc(db, "posts", postId, "pollVotes", uid), {
+    userId: uid,
+    optionIndex: safeIdx,
+    createdAt: serverTimestamp()
+  });
+}
+
+export function observeAnnouncements(onUpdate) {
+  return onSnapshot(
+    collection(db, "announcements"),
+    (snap) => {
+      const list = sortByDateDesc(mapDocs(snap).filter((a) => a.active !== false));
+      onUpdate(list);
+    },
+    () => onUpdate([])
+  );
 }
 
 export async function deletePost(post) {
@@ -488,6 +539,35 @@ export async function createStory({ author, mediaKey, caption, highlightTitle })
     expiresAt: expires,
     createdAt: serverTimestamp()
   });
+}
+
+export async function replyToStory({ story, actor, targetUser, text = "", reactionEmoji = "" }) {
+  if (!story || !actor || story.authorId === actor.uid) return;
+  const emoji = String(reactionEmoji || "").trim().slice(0, 16);
+  const cleanText = String(text || "").trim().slice(0, 400);
+  if (!emoji && !cleanText) return;
+
+  if (emoji) {
+    await setDoc(doc(db, "stories", story.id, "views", actor.uid), {
+      userId: actor.uid,
+      viewerName: String(actor.displayName || "Usuário Zuppy").slice(0, 60),
+      viewerHandle: String(actor.handle || "zuppy").slice(0, 30),
+      reactionEmoji: emoji,
+      viewedAt: serverTimestamp()
+    }).catch(() => {});
+  }
+
+  const recipient = targetUser || {
+    uid: story.authorId,
+    displayName: story.authorName || "Usuário Zuppy",
+    handle: story.authorHandle || "zuppy",
+    avatarKey: story.authorAvatarKey || "mascot"
+  };
+  const chat = await getOrCreateChat(actor, recipient);
+  const msgText = emoji && !cleanText
+    ? `Reagiu ao seu Story: ${emoji}`
+    : `Respondeu ao seu Story${story.caption ? ` ("${String(story.caption).slice(0, 40)}")` : ""}: ${cleanText}`;
+  await sendChatMessage(chat, actor, story.authorId, msgText, { messageType: "TEXT" });
 }
 
 export async function createReel({ author, mediaKey, caption, musicTitle, musicArtist }) {
@@ -614,22 +694,39 @@ export async function getOrCreateChat(actor, other) {
   return { id: chatId, ...payload };
 }
 
-export async function sendChatMessage(chat, sender, otherUid, text) {
+export async function sendChatMessage(chat, sender, otherUid, text, opts = {}) {
+  const messageType = opts.messageType || "TEXT";
   const clean = String(text || "").trim().slice(0, 1000);
-  if (!clean) return;
-  await addDoc(collection(db, "chats", chat.id, "messages"), {
+  if (messageType === "TEXT" && !clean) return;
+  const payload = {
     participantIds: chat.participantIds,
     senderId: sender.uid,
     text: clean,
-    mediaKey: "",
-    messageType: "TEXT",
+    mediaKey: String(opts.mediaKey || "").slice(0, 500),
+    messageType,
     seen: false,
-    audioDurationSec: 0,
+    deleted: false,
+    audioDurationSec: Math.min(600, Math.max(0, Math.round(Number(opts.audioDurationSec || 0)))),
     createdAt: serverTimestamp()
-  });
+  };
+  if (opts.audioDataUrl && String(opts.audioDataUrl).length <= 200000) {
+    payload.audioDataUrl = String(opts.audioDataUrl);
+  }
+  if (opts.replyToMessageId) {
+    payload.replyToMessageId = String(opts.replyToMessageId).slice(0, 128);
+    payload.replyToText = String(opts.replyToText || "").trim().slice(0, 200);
+    payload.replyToSenderId = String(opts.replyToSenderId || "").slice(0, 128);
+  }
+  await addDoc(collection(db, "chats", chat.id, "messages"), payload);
+  const preview =
+    messageType === "AUDIO"
+      ? `🎤 Áudio (${payload.audioDurationSec}s)`
+      : messageType === "PHOTO"
+        ? "📷 Foto"
+        : clean.slice(0, 400);
   await updateDoc(doc(db, "chats", chat.id), {
-    lastMessageText: clean.slice(0, 400),
-    lastMessageType: "TEXT",
+    lastMessageText: preview,
+    lastMessageType: messageType,
     lastSenderId: sender.uid,
     unreadBy: otherUid ? [otherUid] : [],
     updatedAt: serverTimestamp()
@@ -643,6 +740,30 @@ export async function sendChatMessage(chat, sender, otherUid, text) {
       targetId: chat.id
     });
   }
+}
+
+export async function softDeleteChatMessage(chatId, messageId) {
+  await updateDoc(doc(db, "chats", chatId, "messages", messageId), {
+    deleted: true,
+    text: "",
+    mediaKey: "",
+    audioDataUrl: ""
+  });
+}
+
+export function observePrivateInfo(uid, onUpdate) {
+  return onSnapshot(
+    doc(db, "users", uid, "private", "info"),
+    (snap) => onUpdate(snap.exists() ? snap.data() : { blockedUserIds: [] }),
+    () => onUpdate({ blockedUserIds: [] })
+  );
+}
+
+export async function toggleBlockUser(uid, targetUid, currentlyBlocked) {
+  await updateDoc(doc(db, "users", uid, "private", "info"), {
+    blockedUserIds: currentlyBlocked ? arrayRemove(targetUid) : arrayUnion(targetUid),
+    updatedAt: serverTimestamp()
+  });
 }
 
 export async function markChatRead(chat, uid) {
@@ -717,3 +838,93 @@ export async function submitDataRequest({ user, requestType, details }) {
     updatedAt: serverTimestamp()
   });
 }
+
+// --- Help Center Support Tickets & Real-Time Chat ---
+
+export function observeUserSupportTickets(uid, onUpdate) {
+  const q = query(collection(db, "supportTickets"), where("userId", "==", uid));
+  return onSnapshot(
+    q,
+    (snap) => onUpdate(sortByDateDesc(mapDocs(snap), "updatedAt")),
+    () => onUpdate([])
+  );
+}
+
+export function observeSupportMessages(ticketId, ownerUid, onUpdate) {
+  const q = query(
+    collection(db, "supportTickets", ticketId, "messages"),
+    where("ticketOwnerUid", "==", ownerUid)
+  );
+  return onSnapshot(
+    q,
+    (snap) => onUpdate(sortByDateAsc(mapDocs(snap), "createdAt")),
+    () => onUpdate([])
+  );
+}
+
+export async function createSupportTicket({ user, subject, category, firstMessage }) {
+  const cleanSubject = String(subject || "").trim().slice(0, 100);
+  const cleanMsg = String(firstMessage || "").trim().slice(0, 1000);
+  if (cleanSubject.length < 3) throw new Error("Informe um assunto com pelo menos 3 caracteres.");
+  if (cleanMsg.length < 5) throw new Error("Descreva sua mensagem com pelo menos 5 caracteres.");
+  const validCat = ["PROBLEMA", "CONTA", "ERRO", "DENUNCIA", "OUTRO"].includes(category)
+    ? category
+    : "PROBLEMA";
+  const ticketRef = doc(collection(db, "supportTickets"));
+  const payload = {
+    userId: user.uid,
+    userName: String(user.displayName || "Usuário Zuppy").trim().slice(0, 60) || "Usuário Zuppy",
+    userHandle: String(user.handle || "usuario").trim().slice(0, 30) || "usuario",
+    subject: cleanSubject,
+    category: validCat,
+    status: "OPEN",
+    lastMessageText: cleanMsg.slice(0, 500),
+    lastSenderRole: "USER",
+    unreadByAdmin: true,
+    unreadByUser: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+  if (user.avatarKey) payload.userAvatarKey = String(user.avatarKey).slice(0, 500);
+  // Write ticket first so rules get() on messages subcollection succeeds.
+  await setDoc(ticketRef, payload);
+  await addDoc(collection(db, "supportTickets", ticketRef.id, "messages"), {
+    ticketOwnerUid: user.uid,
+    senderId: user.uid,
+    senderName: payload.userName,
+    senderRole: "USER",
+    text: cleanMsg,
+    createdAt: serverTimestamp()
+  });
+  return ticketRef.id;
+}
+
+export async function sendSupportMessage({ ticket, sender, text }) {
+  const clean = String(text || "").trim().slice(0, 1000);
+  if (!clean) return;
+  await addDoc(collection(db, "supportTickets", ticket.id, "messages"), {
+    ticketOwnerUid: ticket.userId,
+    senderId: sender.uid,
+    senderName: String(sender.displayName || "Usuário Zuppy").trim().slice(0, 60) || "Usuário Zuppy",
+    senderRole: "USER",
+    text: clean,
+    createdAt: serverTimestamp()
+  });
+  await updateDoc(doc(db, "supportTickets", ticket.id), {
+    status: ticket.status === "RESOLVED" ? "OPEN" : ticket.status,
+    lastMessageText: clean.slice(0, 500),
+    lastSenderRole: "USER",
+    unreadByAdmin: true,
+    unreadByUser: false,
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function markSupportTicketRead(ticket) {
+  if (!ticket || !ticket.unreadByUser) return;
+  await updateDoc(doc(db, "supportTickets", ticket.id), {
+    unreadByUser: false,
+    updatedAt: serverTimestamp()
+  }).catch(() => {});
+}
+

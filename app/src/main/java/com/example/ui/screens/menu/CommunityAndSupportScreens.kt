@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SupervisorAccount
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -44,6 +45,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.SupportTicket
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.UserSettings
@@ -72,6 +75,9 @@ import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
 import com.example.ui.components.ZuppyMediaImage
 import com.example.ui.components.ZuppyWordmark
+import com.example.ui.screens.NewSupportTicketDialog
+import com.example.ui.screens.SupportChatScreen
+import com.example.ui.screens.SupportTicketListCard
 import com.example.ui.theme.ZuppyAmber
 import com.example.ui.theme.ZuppyCoral
 import com.example.ui.theme.ZuppyMint
@@ -418,6 +424,65 @@ fun HelpSupportScreen(
     var reportText by remember { mutableStateOf("") }
     var reportCategory by remember { mutableStateOf("BUG") }
     var expandedTopic by remember { mutableStateOf<String?>(null) }
+    var showNewTicketDialog by remember { mutableStateOf(false) }
+    var activeSupportTicketId by remember { mutableStateOf<String?>(null) }
+
+    val supportTicketsState by viewModel.userSupportTicketsState.collectAsStateWithLifecycle()
+    val activeSupportMessagesState by viewModel.activeSupportMessagesState.collectAsStateWithLifecycle()
+    val pendingTicketId by viewModel.pendingSupportTicketId.collectAsStateWithLifecycle()
+    val supportTickets = (supportTicketsState as? UiState.Success)?.data.orEmpty()
+    val activeTicket = remember(supportTickets, activeSupportTicketId) {
+        activeSupportTicketId?.let { id -> supportTickets.firstOrNull { it.id == id } }
+    }
+    val unreadSupportCount = remember(supportTickets) { supportTickets.count { it.unreadByUser } }
+
+    LaunchedEffect(pendingTicketId, supportTickets.size) {
+        val targetId = pendingTicketId ?: return@LaunchedEffect
+        val found = supportTickets.firstOrNull { it.id == targetId }
+        if (found != null) {
+            activeSupportTicketId = found.id
+            viewModel.selectSupportTicket(found, asAdmin = false)
+            viewModel.consumePendingSupportTicketId()
+        }
+    }
+
+    LaunchedEffect(activeTicket?.id, activeTicket?.unreadByUser) {
+        activeTicket?.let { t ->
+            if (t.unreadByUser) viewModel.markSupportTicketReadIfNeeded(t, asAdmin = false)
+        }
+    }
+
+    if (activeTicket != null) {
+        SupportChatScreen(
+            ticket = activeTicket,
+            messagesState = activeSupportMessagesState,
+            isAdminView = false,
+            currentUserId = viewModel.currentUserId,
+            onBack = {
+                activeSupportTicketId = null
+                viewModel.selectSupportTicket(null, asAdmin = false)
+            },
+            onSendMessage = { text ->
+                viewModel.sendSupportMessage(activeTicket, text, asAdmin = false)
+            },
+            onChangeStatus = { status ->
+                viewModel.updateSupportTicketStatus(activeTicket, status, asAdmin = false)
+            }
+        )
+        return
+    }
+
+    if (showNewTicketDialog) {
+        NewSupportTicketDialog(
+            onDismiss = { showNewTicketDialog = false },
+            onSubmit = { subject, category, message ->
+                showNewTicketDialog = false
+                viewModel.createSupportTicket(subject, category, message) { created ->
+                    activeSupportTicketId = created.id
+                }
+            }
+        )
+    }
 
     val topics = listOf(
         "Central de ajuda" to "No Zuppy você controla privacidade, salvos, favoritos, tema claro/escuro e segurança em tempo real.",
@@ -432,6 +497,56 @@ fun HelpSupportScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Rounded.SupportAgent, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Chat com o Suporte Zuppy",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (unreadSupportCount > 0) {
+                                    "$unreadSupportCount conversa(s) com nova resposta da equipe"
+                                } else {
+                                    "Converse diretamente com nossa equipe sobre qualquer problema."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (unreadSupportCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { showNewTicketDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("help_start_support_chat_button")
+                    ) {
+                        Icon(Icons.Rounded.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Iniciar atendimento por chat")
+                    }
+                }
+            }
+        }
+        if (supportTickets.isNotEmpty()) {
+            item { MenuSectionLabel("Meus atendimentos (${supportTickets.size})") }
+            items(supportTickets, key = { it.id }) { ticket ->
+                SupportTicketListCard(
+                    ticket = ticket,
+                    isAdminView = false,
+                    onClick = {
+                        activeSupportTicketId = ticket.id
+                        viewModel.selectSupportTicket(ticket, asAdmin = false)
+                    }
+                )
+            }
+        }
         item {
             Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

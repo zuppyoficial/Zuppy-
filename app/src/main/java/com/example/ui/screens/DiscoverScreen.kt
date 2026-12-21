@@ -64,15 +64,18 @@ fun DiscoverScreen(
     val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
     val followsState by viewModel.followsState.collectAsStateWithLifecycle()
     val privateInfoState by viewModel.privateInfoState.collectAsStateWithLifecycle()
+    val userSettingsState by viewModel.userSettingsState.collectAsStateWithLifecycle()
 
     var query by remember { mutableStateOf("") }
-    var filterTab by remember { mutableIntStateOf(0) } // 0=Tudo, 1=Usuários, 2=#Hashtags, 3=Publicações
+    var filterTab by remember { mutableIntStateOf(0) } // 0=Tudo, 1=Usuários, 2=#Hashtags, 3=Publicações, 4=Fotos, 5=Carrossel, 6=Enquetes
+    var onlyVerified by remember { mutableStateOf(false) }
     var selectedPost by remember { mutableStateOf<Post?>(null) }
 
     val users = (usersState as? UiState.Success)?.data.orEmpty()
     val posts = (postsState as? UiState.Success)?.data.orEmpty()
     val follows = (followsState as? UiState.Success)?.data.orEmpty()
     val blockedIds = (privateInfoState as? UiState.Success)?.data?.blockedUserIds.orEmpty()
+    val showOthersOnline = (userSettingsState as? UiState.Success)?.data?.viewOthersOnlineStatus ?: true
 
     val trendingTags by remember(posts) {
         derivedStateOf {
@@ -89,17 +92,31 @@ fun DiscoverScreen(
 
     val cleanQuery = query.trim().lowercase().removePrefix("#").removePrefix("@")
 
+    val verifiedUserIds = remember(users) {
+        users.filter { it.activeBadgeType() != null }.map { it.uid.ifBlank { it.id } }.toSet()
+    }
+
     val filteredUsers = users.filter { user ->
         user.uid !in blockedIds &&
+            (!onlyVerified || user.activeBadgeType() != null) &&
             (cleanQuery.isBlank() ||
                 user.displayName.lowercase().contains(cleanQuery) ||
                 user.handle.lowercase().contains(cleanQuery))
     }
 
     val filteredPosts = posts.filter { post ->
+        val matchesCategory = when (filterTab) {
+            4 -> post.mediaType == "PHOTO" && !post.hasPoll()
+            5 -> post.mediaType == "CAROUSEL"
+            6 -> post.hasPoll()
+            else -> true
+        }
         post.authorId !in blockedIds &&
+            matchesCategory &&
+            (!onlyVerified || post.authorId in verifiedUserIds) &&
             (cleanQuery.isBlank() ||
                 post.caption.lowercase().contains(cleanQuery) ||
+                post.pollQuestion.lowercase().contains(cleanQuery) ||
                 post.hashtags.any { it.contains(cleanQuery) } ||
                 post.authorHandle.lowercase().contains(cleanQuery))
     }
@@ -128,7 +145,19 @@ fun DiscoverScreen(
                 )
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf("Tudo", "Usuários", "#Hashtags", "Publicações").withIndex().toList()) { (idx, label) ->
+                    item(key = "verified_toggle") {
+                        FilterChip(
+                            selected = onlyVerified,
+                            onClick = { onlyVerified = !onlyVerified },
+                            label = { Text("Verificados") },
+                            modifier = Modifier.testTag("discover_filter_verified")
+                        )
+                    }
+                    items(
+                        listOf("Tudo", "Usuários", "#Hashtags", "Publicações", "Fotos", "Carrossel", "Enquetes")
+                            .withIndex()
+                            .toList()
+                    ) { (idx, label) ->
                         FilterChip(
                             selected = filterTab == idx,
                             onClick = { filterTab = idx },
@@ -190,6 +219,7 @@ fun DiscoverScreen(
                                     user = user,
                                     isMe = user.uid == viewModel.currentUserId,
                                     isFollowing = isFollowing,
+                                    showOnline = user.uid == viewModel.currentUserId || showOthersOnline,
                                     onOpen = { onOpenProfile(user.uid) },
                                     onToggleFollow = { viewModel.toggleFollow(user, isFollowing) }
                                 )
@@ -200,7 +230,7 @@ fun DiscoverScreen(
             }
         }
 
-        if (filterTab == 0 || filterTab == 2 || filterTab == 3) {
+        if (filterTab == 0 || filterTab >= 2) {
             item(key = "explore_title") {
                 Text(
                     text = "Explorar publicações",
@@ -292,6 +322,7 @@ private fun CreatorRecommendationCard(
     user: UserProfile,
     isMe: Boolean,
     isFollowing: Boolean,
+    showOnline: Boolean,
     onOpen: () -> Unit,
     onToggleFollow: () -> Unit
 ) {
@@ -312,7 +343,7 @@ private fun CreatorRecommendationCard(
                 avatarKey = user.avatarKey,
                 displayName = user.displayName,
                 size = 56.dp,
-                online = user.online
+                online = showOnline && user.online
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,

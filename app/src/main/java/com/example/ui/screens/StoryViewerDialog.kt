@@ -227,7 +227,11 @@ fun StoryViewerDialog(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clickable {
-                                        viewModel.recordStoryView(story, reactionEmoji = emoji)
+                                        if (isOwnStory) {
+                                            viewModel.recordStoryView(story, reactionEmoji = emoji)
+                                        } else {
+                                            viewModel.replyToStory(story, text = "", reactionEmoji = emoji)
+                                        }
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {

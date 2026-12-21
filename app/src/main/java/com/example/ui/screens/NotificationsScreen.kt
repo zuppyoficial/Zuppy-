@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
+import com.example.data.AppNotification
 import com.example.data.UiState
 import com.example.data.formatRelativeTime
 import com.example.ui.ZuppyViewModel
@@ -51,7 +52,8 @@ import com.example.ui.theme.ZuppyViolet
 @Composable
 fun NotificationsScreen(
     viewModel: ZuppyViewModel,
-    onOpenProfile: (String) -> Unit = {}
+    onOpenProfile: (String) -> Unit = {},
+    onOpenMessageNotification: (AppNotification) -> Unit = {}
 ) {
     val state by viewModel.notificationsState.collectAsStateWithLifecycle()
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
@@ -101,9 +103,14 @@ fun NotificationsScreen(
                     shape = MaterialTheme.shapes.medium,
                     color = if (!notif.read) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
                     onClick = {
-                        if (notif.actorId.isNotBlank()) onOpenProfile(notif.actorId)
+                        if (!notif.read) viewModel.markNotificationRead(notif.id)
+                        if (notif.type == "MESSAGE") {
+                            onOpenMessageNotification(notif)
+                        } else if (notif.actorId.isNotBlank()) {
+                            onOpenProfile(notif.actorId)
+                        }
                     },
-                    enabled = notif.actorId.isNotBlank()
+                    enabled = notif.type == "MESSAGE" || notif.actorId.isNotBlank()
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),

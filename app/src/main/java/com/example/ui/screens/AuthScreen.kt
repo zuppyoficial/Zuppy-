@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.auth.RecentAccountsStore
 import com.example.auth.onGoogleSignInClicked
 import com.example.data.DefaultLegalDocuments
 import com.example.data.LegalDocId
@@ -62,6 +63,7 @@ import com.example.data.LegalDocument
 import com.example.data.LegalPolicyRules
 import com.example.data.LocalConsentDraftStore
 import com.example.data.PendingConsentDraft
+import com.example.ui.components.SavedAccountRowCard
 import com.example.ui.theme.ZuppyBrandBrush
 import com.example.ui.theme.ZuppyCoral
 import com.example.ui.theme.ZuppyDarkBg
@@ -80,6 +82,7 @@ fun AuthScreen(
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var recentAccounts by remember(context) { mutableStateOf(RecentAccountsStore.load(context)) }
 
     // All consent checkboxes MUST start unchecked.
     var termsAccepted by remember { mutableStateOf(false) }
@@ -91,6 +94,49 @@ fun AuthScreen(
     val termsDoc = legalDocuments[LegalDocId.TERMS_OF_USE.id] ?: DefaultLegalDocuments.termsOfUse
     val privacyDoc = legalDocuments[LegalDocId.PRIVACY_POLICY.id] ?: DefaultLegalDocuments.privacyPolicy
     val canContinue = LegalPolicyRules.canProceedWithSignup(termsAccepted, privacyAcknowledged)
+
+    fun triggerGoogleSignIn() {
+        if (!canContinue) {
+            errorMessage = when {
+                !termsAccepted -> "Aceite os Termos de Uso do Zuppy para continuar."
+                else -> "Confirme a ciência da Política de Privacidade do Zuppy para continuar."
+            }
+            return
+        }
+        errorMessage = null
+        isLoading = true
+        LocalConsentDraftStore.save(
+            context = context,
+            draft = PendingConsentDraft(
+                termsAccepted = true,
+                termsVersion = termsDoc.version,
+                termsVersionNumber = termsDoc.versionNumber,
+                privacyAcknowledged = true,
+                privacyVersion = privacyDoc.version,
+                privacyVersionNumber = privacyDoc.versionNumber,
+                optionalCommsConsent = optionalCommsConsent,
+                consentedAtEpochMs = System.currentTimeMillis()
+            )
+        )
+        onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager.value,
+            scope = scope,
+            onAuthSuccess = {
+                isLoading = false
+                onAuthSuccess()
+            },
+            onAuthError = { msg ->
+                isLoading = false
+                LocalConsentDraftStore.clear(context)
+                errorMessage = msg
+            },
+            onAuthCancelled = {
+                isLoading = false
+                LocalConsentDraftStore.clear(context)
+            }
+        )
+    }
 
     viewingDocument?.let { doc ->
         LegalDocumentScreen(
@@ -309,49 +355,7 @@ fun AuthScreen(
             }
 
             Button(
-                onClick = {
-                    if (!canContinue) {
-                        errorMessage = when {
-                            !termsAccepted -> "Aceite os Termos de Uso do Zuppy para continuar."
-                            else -> "Confirme a ciência da Política de Privacidade do Zuppy para continuar."
-                        }
-                        return@Button
-                    }
-                    errorMessage = null
-                    isLoading = true
-                    // Persist exact version & timestamp draft until Google Sign-In completes
-                    LocalConsentDraftStore.save(
-                        context = context,
-                        draft = PendingConsentDraft(
-                            termsAccepted = true,
-                            termsVersion = termsDoc.version,
-                            termsVersionNumber = termsDoc.versionNumber,
-                            privacyAcknowledged = true,
-                            privacyVersion = privacyDoc.version,
-                            privacyVersionNumber = privacyDoc.versionNumber,
-                            optionalCommsConsent = optionalCommsConsent,
-                            consentedAtEpochMs = System.currentTimeMillis()
-                        )
-                    )
-                    onGoogleSignInClicked(
-                        context = context,
-                        credentialManager = credentialManager.value,
-                        scope = scope,
-                        onAuthSuccess = {
-                            isLoading = false
-                            onAuthSuccess()
-                        },
-                        onAuthError = { msg ->
-                            isLoading = false
-                            LocalConsentDraftStore.clear(context)
-                            errorMessage = msg
-                        },
-                        onAuthCancelled = {
-                            isLoading = false
-                            LocalConsentDraftStore.clear(context)
-                        }
-                    )
-                },
+                onClick = { triggerGoogleSignIn() },
                 enabled = !isLoading && canContinue,
                 shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(
@@ -382,6 +386,46 @@ fun AuthScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = if (canContinue) Color.White else Color.White.copy(alpha = 0.6f)
                     )
+                }
+            }
+
+            if (recentAccounts.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Contas já logadas neste dispositivo",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (canContinue) {
+                                "Toque para entrar novamente com segurança pelo Google."
+                            } else {
+                                "Aceite os Termos e a Política acima para reentrar em uma conta salva."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        recentAccounts.forEach { account ->
+                            SavedAccountRowCard(
+                                account = account,
+                                isActive = false,
+                                enabled = !isLoading,
+                                onClick = { triggerGoogleSignIn() },
+                                onRemove = {
+                                    recentAccounts = RecentAccountsStore.remove(context, account.uid, account.email)
+                                }
+                            )
+                        }
+                    }
                 }
             }
 

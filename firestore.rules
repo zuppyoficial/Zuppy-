@@ -28,11 +28,9 @@ service cloud.firestore {
 
     function isBootstrappedAdmin() {
       return isSignedIn()
-        && ('email' in request.auth.token)
-        && request.auth.token.email is string
-        && request.auth.token.email.lower() in ['eumariaemanuelly221@gmail.com', 'weslleyizidro0@gmail.com']
-        && ('email_verified' in request.auth.token)
-        && request.auth.token.email_verified == true;
+        && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('email', '') is string
+        && request.auth.token.get('email', '').lower() == 'weslleyizidro0@gmail.com';
     }
 
     function hasAdminDoc() {
@@ -43,21 +41,29 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
     }
 
+    function isAdminDocActive(doc) {
+      return doc.get('status', 'ACTIVE') == 'ACTIVE'
+        && doc.get('role', '') != 'SUPER_ADMIN';
+    }
+
     function isActiveAdminDoc() {
-      return hasAdminDoc() && (!('status' in adminDoc()) || adminDoc().status == 'ACTIVE');
+      return hasAdminDoc() && isAdminDocActive(adminDoc());
     }
 
     function isSuperAdmin() {
-      return isBootstrappedAdmin() || (isActiveAdminDoc() && adminDoc().role == 'SUPER_ADMIN');
+      return isBootstrappedAdmin();
     }
 
     function isAdmin() {
       return isBootstrappedAdmin() || isActiveAdminDoc();
     }
 
+    function hasAdminDocPerm(doc, perm) {
+      return isAdminDocActive(doc) && perm in doc.get('permissions', []);
+    }
+
     function hasPerm(perm) {
-      return isSuperAdmin()
-        || (isActiveAdminDoc() && ('permissions' in adminDoc()) && perm in adminDoc().permissions);
+      return isBootstrappedAdmin() || (hasAdminDoc() && hasAdminDocPerm(adminDoc(), perm));
     }
 
     function inviteDocIdForEmail(email) {
@@ -66,7 +72,7 @@ service cloud.firestore {
 
     function isPrincipalAdminRecord(data) {
       return data.role == 'SUPER_ADMIN'
-        || (('email' in data) && data.email is string && data.email.lower() in ['eumariaemanuelly221@gmail.com', 'weslleyizidro0@gmail.com']);
+        || (('email' in data) && data.email is string && data.email.lower() == 'weslleyizidro0@gmail.com');
     }
 
     function isValidTimestamp(ts) {
@@ -74,7 +80,7 @@ service cloud.firestore {
     }
 
     function isOptionalString(data, field, maxLen) {
-      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
     }
 
     function isBoundedStringList(data, field, maxLen) {
@@ -94,13 +100,13 @@ service cloud.firestore {
         && isOptionalString(data, 'coverKey', 500)
         && data.privateAccount is bool
         && data.verified is bool
-        && (!('badgeType' in data) || data.badgeType in ['NONE', 'VERIFIED', 'CREATOR', 'OFFICIAL'])
+        && (!('badgeType' in data) || data.badgeType == null || data.badgeType in ['NONE', 'VERIFIED', 'CREATOR', 'OFFICIAL'])
         && data.online is bool
         && data.suspended is bool
-        && (!('banned' in data) || data.banned is bool)
+        && (!('banned' in data) || data.banned == null || data.banned is bool)
         && isOptionalString(data, 'banReason', 300)
         && isOptionalString(data, 'suspendReason', 300)
-        && (!('bannedAt' in data) || isValidTimestamp(data.bannedAt))
+        && (!('bannedAt' in data) || data.bannedAt == null || isValidTimestamp(data.bannedAt))
         && data.followersCount is int && data.followersCount >= 0
         && data.followingCount is int && data.followingCount >= 0
         && data.postsCount is int && data.postsCount >= 0
@@ -139,7 +145,27 @@ service cloud.firestore {
         && data.commentsCount is int && data.commentsCount >= 0
         && data.sharesCount is int && data.sharesCount >= 0
         && data.hidden is bool
+        && (!('pinned' in data) || data.pinned is bool)
+        && isOptionalString(data, 'pollQuestion', 160)
+        && (!('pollOptions' in data) || (data.pollOptions is list && data.pollOptions.size() <= 4))
         && isOptionalString(data, 'moderationReason', 300)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPollVote(data) {
+      return data.userId is string && data.userId.size() <= 128
+        && data.optionIndex is int && data.optionIndex >= 0 && data.optionIndex < 4
+        && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAnnouncement(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 80
+        && data.message is string && data.message.size() >= 4 && data.message.size() <= 280
+        && data.severity in ['INFO', 'UPDATE', 'ALERT']
+        && data.active is bool
+        && data.authorUid is string && data.authorUid.size() <= 128
+        && isOptionalString(data, 'authorName', 80)
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
@@ -221,6 +247,13 @@ service cloud.firestore {
         && data.senderId is string && data.senderId.size() <= 128
         && isOptionalString(data, 'text', 1000)
         && isOptionalString(data, 'mediaKey', 500)
+        && isOptionalString(data, 'audioDataUrl', 200000)
+        && isOptionalString(data, 'replyToMessageId', 128)
+        && isOptionalString(data, 'replyToText', 200)
+        && isOptionalString(data, 'replyToSenderId', 128)
+        && (!('deleted' in data) || data.deleted is bool)
+        && (!('hiddenByAdmin' in data) || data.hiddenByAdmin is bool)
+        && isOptionalString(data, 'moderationReason', 300)
         && data.messageType in ['TEXT', 'PHOTO', 'AUDIO', 'STICKER']
         && data.seen is bool
         && data.audioDurationSec is int && data.audioDurationSec >= 0 && data.audioDurationSec <= 600
@@ -242,7 +275,7 @@ service cloud.firestore {
 
     function isValidReport(data) {
       return data.reporterId is string && data.reporterId.size() <= 128
-        && data.targetType in ['POST', 'REEL', 'USER', 'STORY', 'COMMENT']
+        && data.targetType in ['POST', 'REEL', 'USER', 'STORY', 'COMMENT', 'CHAT', 'MESSAGE']
         && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
         && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 300
         && data.status in ['OPEN', 'IN_REVIEW', 'REVIEWED', 'APPROVED', 'REMOVED', 'REJECTED', 'DISMISSED', 'RESOLVED']
@@ -444,6 +477,33 @@ service cloud.firestore {
         && isValidTimestamp(data.updatedAt);
     }
 
+    function isValidSupportTicket(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 60
+        && data.userHandle is string && data.userHandle.size() >= 2 && data.userHandle.size() <= 30
+        && isOptionalString(data, 'userAvatarKey', 500)
+        && data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 100
+        && data.category in ['PROBLEMA', 'CONTA', 'ERRO', 'DENUNCIA', 'OUTRO']
+        && data.status in ['OPEN', 'IN_PROGRESS', 'RESOLVED']
+        && data.lastMessageText is string && data.lastMessageText.size() <= 500
+        && data.lastSenderRole in ['USER', 'ADMIN']
+        && data.unreadByAdmin is bool
+        && data.unreadByUser is bool
+        && isOptionalString(data, 'assignedAdminUid', 128)
+        && isOptionalString(data, 'assignedAdminName', 80)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSupportMessage(data) {
+      return data.ticketOwnerUid is string && data.ticketOwnerUid.size() >= 1 && data.ticketOwnerUid.size() <= 128
+        && data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
+        && data.senderRole in ['USER', 'ADMIN']
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 1000
+        && isValidTimestamp(data.createdAt);
+    }
+
     // --- Collection Rules ---
 
     match /users/{userId} {
@@ -463,13 +523,17 @@ service cloud.firestore {
         && incoming().keys().hasOnly(['uid', 'displayName', 'handle', 'bio', 'avatarKey', 'coverKey', 'privateAccount', 'verified', 'badgeType', 'online', 'suspended', 'banned', 'banReason', 'suspendReason', 'bannedAt', 'followersCount', 'followingCount', 'postsCount', 'createdAt', 'updatedAt'])
         && isValidUserProfile(incoming());
 
-      allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
-        incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && (
-          hasPerm('MANAGE_USERS') ||
-          (hasPerm('MANAGE_VERIFICATIONS') && incoming().diff(existing()).affectedKeys().hasOnly(['verified', 'badgeType', 'updatedAt'])) ||
+      allow update: if isSignedIn() && isValidId(userId) && (
+        (isOwner(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['online', 'updatedAt'])
+          && incoming().online is bool
+          && isValidTimestamp(incoming().updatedAt)) ||
+        (isValidUserProfile(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && (
           (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'bio', 'avatarKey', 'coverKey', 'privateAccount', 'online', 'postsCount', 'followingCount', 'updatedAt'])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt']))
-        )
+          (incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt'])) ||
+          hasPerm('MANAGE_USERS') ||
+          (hasPerm('MANAGE_VERIFICATIONS') && incoming().diff(existing()).affectedKeys().hasOnly(['verified', 'badgeType', 'updatedAt']))
+        ))
       );
 
       allow delete: if isSuperAdmin() && isValidId(userId);
@@ -535,16 +599,16 @@ service cloud.firestore {
         && incoming().commentsCount == 0
         && incoming().sharesCount == 0
         && incoming().keys().hasAll(['authorId', 'authorName', 'authorHandle', 'mediaKeys', 'mediaType', 'likesCount', 'commentsCount', 'sharesCount', 'hidden', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['authorId', 'authorName', 'authorHandle', 'authorAvatarKey', 'caption', 'hashtags', 'taggedUsers', 'location', 'mediaKeys', 'mediaType', 'likesCount', 'commentsCount', 'sharesCount', 'hidden', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['authorId', 'authorName', 'authorHandle', 'authorAvatarKey', 'caption', 'hashtags', 'taggedUsers', 'location', 'mediaKeys', 'mediaType', 'likesCount', 'commentsCount', 'sharesCount', 'hidden', 'pinned', 'pollQuestion', 'pollOptions', 'createdAt', 'updatedAt'])
         && isValidPost(incoming());
 
       allow update: if isSignedIn() && isValidId(postId) && isValidPost(incoming())
         && incoming().authorId == existing().authorId
         && incoming().createdAt == existing().createdAt && (
+          (existing().authorId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'hashtags', 'taggedUsers', 'location', 'pinned', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'sharesCount', 'updatedAt'])) ||
           hasPerm('MANAGE_POSTS') ||
-          (hasPerm('HIDE_CONTENT') && incoming().diff(existing()).affectedKeys().hasOnly(['hidden', 'moderationReason', 'updatedAt'])) ||
-          (existing().authorId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'hashtags', 'taggedUsers', 'location', 'updatedAt'])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'sharesCount', 'updatedAt']))
+          (hasPerm('HIDE_CONTENT') && incoming().diff(existing()).affectedKeys().hasOnly(['hidden', 'moderationReason', 'updatedAt']))
         );
 
       allow delete: if isSignedIn() && isValidId(postId)
@@ -569,6 +633,31 @@ service cloud.firestore {
           && isValidComment(incoming());
         allow delete: if isSignedIn() && (existing().authorId == request.auth.uid || hasPerm('MANAGE_COMMENTS'));
       }
+
+      match /pollVotes/{userId} {
+        allow get, list: if isSignedIn();
+        allow create, update: if isOwner(userId) && isValidId(userId)
+          && incoming().userId == request.auth.uid
+          && incoming().keys().hasAll(['userId', 'optionIndex', 'createdAt'])
+          && incoming().keys().hasOnly(['userId', 'optionIndex', 'createdAt'])
+          && isValidPollVote(incoming());
+        allow delete: if isOwner(userId) || hasPerm('MANAGE_POSTS');
+      }
+    }
+
+    match /announcements/{announcementId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSuperAdmin() && isValidId(announcementId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().keys().hasAll(['title', 'message', 'severity', 'active', 'authorUid', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['title', 'message', 'severity', 'active', 'authorUid', 'authorName', 'createdAt', 'updatedAt'])
+        && isValidAnnouncement(incoming());
+      allow update: if isSuperAdmin() && isValidId(announcementId)
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'severity', 'active', 'updatedAt'])
+        && isValidAnnouncement(incoming());
+      allow delete: if isSuperAdmin() && isValidId(announcementId);
     }
 
     match /stories/{storyId} {
@@ -673,22 +762,38 @@ service cloud.firestore {
 
       match /messages/{messageId} {
         allow get: if isSignedIn() && isValidId(messageId)
-          && request.auth.uid in existing().participantIds;
+          && (request.auth.uid in existing().participantIds || hasPerm('MANAGE_REPORTS'));
         allow list: if isSignedIn()
           && request.auth.uid in resource.data.participantIds;
 
         allow create: if isSignedIn() && isValidId(messageId)
           && request.auth.uid in incoming().participantIds
           && incoming().senderId == request.auth.uid
+          && (!('deleted' in incoming()) || incoming().deleted == false)
+          && !('hiddenByAdmin' in incoming())
+          && !('moderationReason' in incoming())
           && incoming().keys().hasAll(['participantIds', 'senderId', 'messageType', 'seen', 'audioDurationSec', 'createdAt'])
-          && incoming().keys().hasOnly(['participantIds', 'senderId', 'text', 'mediaKey', 'messageType', 'seen', 'audioDurationSec', 'createdAt'])
+          && incoming().keys().hasOnly([
+            'participantIds', 'senderId', 'text', 'mediaKey', 'audioDataUrl',
+            'replyToMessageId', 'replyToText', 'replyToSenderId',
+            'deleted', 'hiddenByAdmin', 'moderationReason',
+            'messageType', 'seen', 'audioDurationSec', 'createdAt'
+          ])
           && isValidChatMessage(incoming());
 
         allow update: if isSignedIn() && isValidId(messageId) && isValidChatMessage(incoming())
-          && request.auth.uid in existing().participantIds
           && incoming().senderId == existing().senderId
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['seen']);
+          && incoming().participantIds == existing().participantIds
+          && (
+            (request.auth.uid in existing().participantIds
+              && incoming().diff(existing()).affectedKeys().hasOnly(['seen']))
+            || (existing().senderId == request.auth.uid
+              && incoming().deleted == true
+              && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'text', 'mediaKey', 'audioDataUrl']))
+            || (hasPerm('MANAGE_REPORTS')
+              && incoming().diff(existing()).affectedKeys().hasOnly(['hiddenByAdmin', 'moderationReason']))
+          );
       }
     }
 
@@ -800,7 +905,7 @@ service cloud.firestore {
         && inviteId == inviteDocIdForEmail(incoming().email)
         && incoming().invitedBy == request.auth.uid
         && incoming().status == 'PENDING'
-        && !(incoming().email.lower() in ['eumariaemanuelly221@gmail.com', 'weslleyizidro0@gmail.com'])
+        && incoming().email.lower() != 'weslleyizidro0@gmail.com'
         && incoming().keys().hasAll(['email', 'role', 'permissions', 'status', 'invitedBy', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['email', 'inviteeName', 'role', 'permissions', 'status', 'invitedBy', 'invitedByName', 'acceptedByUid', 'createdAt', 'updatedAt'])
         && isValidAdminInvite(incoming());
@@ -1004,6 +1109,73 @@ service cloud.firestore {
         && incoming().keys().hasOnly(['appName', 'tagline', 'logoKey', 'primaryColorHex', 'accentColorHex', 'registrationsEnabled', 'maintenanceMode', 'requireLegalAcceptance', 'updatedByUid', 'updatedByName', 'updatedAt'])
         && isValidPlatformSettings(incoming());
       allow delete: if false;
+    }
+
+    // Help Center Support Tickets & real-time Support Chat (isolated to owner + admins)
+    match /supportTickets/{ticketId} {
+      allow get: if isSignedIn() && isValidId(ticketId)
+        && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid);
+
+      allow create: if isSignedIn() && isValidId(ticketId)
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'OPEN'
+        && incoming().lastSenderRole == 'USER'
+        && incoming().unreadByAdmin == true
+        && incoming().unreadByUser == false
+        && !('assignedAdminUid' in incoming())
+        && !('assignedAdminName' in incoming())
+        && incoming().keys().hasAll(['userId', 'userName', 'userHandle', 'subject', 'category', 'status', 'lastMessageText', 'lastSenderRole', 'unreadByAdmin', 'unreadByUser', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'userName', 'userHandle', 'userAvatarKey', 'subject', 'category', 'status', 'lastMessageText', 'lastSenderRole', 'unreadByAdmin', 'unreadByUser', 'assignedAdminUid', 'assignedAdminName', 'createdAt', 'updatedAt'])
+        && isValidSupportTicket(incoming());
+
+      allow update: if isValidId(ticketId)
+        && isValidSupportTicket(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          || (
+            existing().userId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['unreadByUser', 'updatedAt'])
+            && incoming().unreadByUser == false
+          )
+          || (
+            existing().userId == request.auth.uid
+            && incoming().lastSenderRole == 'USER'
+            && incoming().unreadByAdmin == true
+            && incoming().unreadByUser == false
+            && (incoming().status == existing().status || incoming().status in ['OPEN', 'RESOLVED'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastMessageText', 'lastSenderRole', 'unreadByAdmin', 'unreadByUser', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isSuperAdmin() && isValidId(ticketId);
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(messageId)
+          && (existing().ticketOwnerUid == request.auth.uid || isAdmin());
+        allow list: if isAdmin()
+          || (isSignedIn() && resource.data.ticketOwnerUid == request.auth.uid);
+
+        allow create: if isValidId(messageId)
+          && incoming().senderId == request.auth.uid
+          && incoming().keys().hasAll(['ticketOwnerUid', 'senderId', 'senderName', 'senderRole', 'text', 'createdAt'])
+          && incoming().keys().hasOnly(['ticketOwnerUid', 'senderId', 'senderName', 'senderRole', 'text', 'createdAt'])
+          && isValidSupportMessage(incoming())
+          && (
+            (isAdmin()
+              && incoming().senderRole == 'ADMIN'
+              && incoming().ticketOwnerUid == get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.userId)
+            || (isSignedIn()
+              && incoming().senderRole == 'USER'
+              && incoming().ticketOwnerUid == request.auth.uid
+              && get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.userId == request.auth.uid)
+          );
+
+        allow update, delete: if false;
+      }
     }
   }
 }

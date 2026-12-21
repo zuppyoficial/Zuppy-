@@ -10,7 +10,7 @@ let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const ALICE_UID = "alice_123";
 const BOB_UID = "bob_456";
-const ADMIN_EMAIL = "eumariaemanuelly221@gmail.com";
+const ADMIN_EMAIL = "weslleyizidro0@gmail.com";
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
@@ -537,7 +537,11 @@ test("User settings & saved collections: owner-only privacy and schema validatio
 
 test("Principal admin: case-insensitive verified email works, self-elevation blocked, auditLogs immutable", async () => {
   const mixedCaseAdminDb = testEnv.authenticatedContext("main_admin_any_uid", {
-    email: "EuMariaEmanuelly221@gmail.com",
+    email: "WeslleyIzidro0@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const otherEmailDb = testEnv.authenticatedContext("other_email_uid", {
+    email: "eumariaemanuelly221@gmail.com",
     email_verified: true,
   }).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
@@ -570,12 +574,29 @@ test("Principal admin: case-insensitive verified email works, self-elevation blo
     })
   );
 
+  // Even if a legacy SUPER_ADMIN doc exists in Firestore for the removed email, access MUST be denied
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("admins").doc("other_email_uid").set({
+      uid: "other_email_uid",
+      displayName: "Legacy Admin",
+      email: "eumariaemanuelly221@gmail.com",
+      role: "SUPER_ADMIN",
+      status: "ACTIVE",
+      permissions: ["MANAGE_USERS", "MANAGE_REPORTS"],
+      addedBy: "other_email_uid",
+      createdAt: now,
+    });
+  });
+  await assertFails(otherEmailDb.collection("admins").get());
+  await assertFails(otherEmailDb.collection("auditLogs").get());
+  await assertFails(otherEmailDb.collection("reports").get());
+
   // Admin creates audit log, cannot update or delete it
   await assertSucceeds(
     mixedCaseAdminDb.collection("auditLogs").doc("log_1").set({
       adminUid: "main_admin_any_uid",
       adminName: "Admin Principal",
-      adminEmail: "eumariaemanuelly221@gmail.com",
+      adminEmail: "weslleyizidro0@gmail.com",
       action: "VERIFY_USER",
       targetType: "USER",
       targetId: ALICE_UID,
@@ -1382,4 +1403,521 @@ test("Admin Panel overhaul: platformSettings, ban fields, moderationReason, and 
     resolvedBy: "admin_uid",
     updatedAt: pastDate(200),
   }));
+});
+
+test("Help Center supportTickets & live chat: isolation, anti-spoofing, admin reply, and immutable messages", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("admin_uid", {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const now = pastDate(1000);
+
+  // 1. Alice cannot assign an admin or spoof senderRole on ticket create
+  await assertFails(
+    aliceDb.collection("supportTickets").doc("tkt_spoof").set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      userHandle: "alice",
+      subject: "Ajuda urgente",
+      category: "PROBLEMA",
+      status: "OPEN",
+      lastMessageText: "Oi",
+      lastSenderRole: "ADMIN",
+      unreadByAdmin: true,
+      unreadByUser: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("supportTickets").doc("tkt_spoof2").set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      userHandle: "alice",
+      subject: "Ajuda urgente",
+      category: "PROBLEMA",
+      status: "OPEN",
+      lastMessageText: "Oi",
+      lastSenderRole: "USER",
+      unreadByAdmin: true,
+      unreadByUser: false,
+      assignedAdminUid: "admin_uid",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Alice opens a valid support ticket and posts the first message
+  await assertSucceeds(
+    aliceDb.collection("supportTickets").doc("tkt_1").set({
+      userId: ALICE_UID,
+      userName: "Alice",
+      userHandle: "alice",
+      userAvatarKey: "mascot",
+      subject: "Erro ao abrir perfil",
+      category: "ERRO",
+      status: "OPEN",
+      lastMessageText: "Meu perfil não está carregando.",
+      lastSenderRole: "USER",
+      unreadByAdmin: true,
+      unreadByUser: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("supportTickets").doc("tkt_1").collection("messages").doc("m_1").set({
+      ticketOwnerUid: ALICE_UID,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      senderRole: "USER",
+      text: "Meu perfil não está carregando.",
+      createdAt: now,
+    })
+  );
+
+  // 3. Alice cannot spoof senderRole ADMIN inside messages
+  await assertFails(
+    aliceDb.collection("supportTickets").doc("tkt_1").collection("messages").doc("m_spoof").set({
+      ticketOwnerUid: ALICE_UID,
+      senderId: ALICE_UID,
+      senderName: "Fake Admin",
+      senderRole: "ADMIN",
+      text: "Sou admin!",
+      createdAt: pastDate(900),
+    })
+  );
+
+  // 4. Bob cannot read Alice's ticket, list Alice's tickets, or read/write messages
+  await assertFails(bobDb.collection("supportTickets").doc("tkt_1").get());
+  await assertFails(bobDb.collection("supportTickets").where("userId", "==", ALICE_UID).get());
+  await assertFails(
+    bobDb.collection("supportTickets").doc("tkt_1").collection("messages").where("ticketOwnerUid", "==", ALICE_UID).get()
+  );
+  await assertFails(
+    bobDb.collection("supportTickets").doc("tkt_1").collection("messages").doc("m_bob").set({
+      ticketOwnerUid: BOB_UID,
+      senderId: BOB_UID,
+      senderName: "Bob",
+      senderRole: "USER",
+      text: "Intrusão",
+      createdAt: pastDate(850),
+    })
+  );
+
+  // 5. Admin can list all tickets, read messages, reply as ADMIN, and assign/update status
+  await assertSucceeds(adminDb.collection("supportTickets").get());
+  await assertSucceeds(adminDb.collection("supportTickets").doc("tkt_1").collection("messages").get());
+  await assertSucceeds(
+    adminDb.collection("supportTickets").doc("tkt_1").collection("messages").doc("m_2").set({
+      ticketOwnerUid: ALICE_UID,
+      senderId: "admin_uid",
+      senderName: "Admin Zuppy",
+      senderRole: "ADMIN",
+      text: "Olá Alice! Já estamos verificando seu caso.",
+      createdAt: pastDate(800),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("supportTickets").doc("tkt_1").update({
+      status: "IN_PROGRESS",
+      lastMessageText: "Olá Alice! Já estamos verificando seu caso.",
+      lastSenderRole: "ADMIN",
+      unreadByAdmin: false,
+      unreadByUser: true,
+      assignedAdminUid: "admin_uid",
+      assignedAdminName: "Admin Zuppy",
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // 6. Alice can list her own messages, mark ticket read, reply, and cannot alter assignedAdminUid
+  await assertSucceeds(
+    aliceDb.collection("supportTickets").doc("tkt_1").collection("messages").where("ticketOwnerUid", "==", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("supportTickets").doc("tkt_1").update({
+      unreadByUser: false,
+      updatedAt: pastDate(700),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("supportTickets").doc("tkt_1").update({
+      assignedAdminUid: ALICE_UID,
+      updatedAt: pastDate(650),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("supportTickets").doc("tkt_1").collection("messages").doc("m_3").set({
+      ticketOwnerUid: ALICE_UID,
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      senderRole: "USER",
+      text: "Obrigado, voltou a funcionar!",
+      createdAt: pastDate(600),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("supportTickets").doc("tkt_1").update({
+      status: "RESOLVED",
+      lastMessageText: "Obrigado, voltou a funcionar!",
+      lastSenderRole: "USER",
+      unreadByAdmin: true,
+      unreadByUser: false,
+      updatedAt: pastDate(600),
+    })
+  );
+
+  // 7. Messages are immutable even for admins
+  await assertFails(
+    adminDb.collection("supportTickets").doc("tkt_1").collection("messages").doc("m_2").update({ text: "editado" })
+  );
+  await assertFails(
+    adminDb.collection("supportTickets").doc("tkt_1").collection("messages").doc("m_2").delete()
+  );
+
+  // 8. Users can report CHAT and MESSAGE targets for analysis by Zuppy support/moderation
+  await assertSucceeds(
+    aliceDb.collection("reports").doc("rep_chat_1").set({
+      reporterId: ALICE_UID,
+      targetType: "CHAT",
+      targetId: "chat_alice_bob",
+      reason: "[Conversa com @bob] Assédio ou ofensas",
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("reports").doc("rep_msg_1").set({
+      reporterId: ALICE_UID,
+      targetType: "MESSAGE",
+      targetId: "chat_alice_bob_msg_9",
+      reason: "[Mensagem com @bob] Golpe ou fraude · \"Clique neste link\"",
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Chat messages: reply fields, audioDataUrl, anti-spoofing, sender soft-delete, and admin hide", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const eveDb = testEnv.authenticatedContext("eve_789", { email: "eve@example.com", email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("admin_uid", {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const now = pastDate(1000);
+  const chatId = "chat_alice_bob_v2";
+
+  // Seed chat doc
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).set({
+      participantIds: [ALICE_UID, BOB_UID],
+      userAId: ALICE_UID,
+      userAName: "Alice",
+      userAHandle: "alice",
+      userAAvatarKey: "mascot",
+      userBId: BOB_UID,
+      userBName: "Bob",
+      userBHandle: "bob",
+      userBAvatarKey: "icon",
+      lastMessageText: "Oi",
+      lastMessageType: "TEXT",
+      lastSenderId: ALICE_UID,
+      unreadBy: [BOB_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 1. Sender creates message with reply metadata + bounded audioDataUrl
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_audio").set({
+      participantIds: [ALICE_UID, BOB_UID],
+      senderId: ALICE_UID,
+      text: "Mensagem de voz",
+      messageType: "AUDIO",
+      seen: false,
+      audioDurationSec: 5,
+      audioDataUrl: "data:audio/mp4;base64,AAAA",
+      replyToMessageId: "msg_0",
+      replyToText: "Tudo bem?",
+      replyToSenderId: BOB_UID,
+      deleted: false,
+      createdAt: now,
+    })
+  );
+
+  // 2. Anti-spoofing: user CANNOT create message pre-marked deleted or hiddenByAdmin
+  await assertFails(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_spoof_del").set({
+      participantIds: [ALICE_UID, BOB_UID],
+      senderId: ALICE_UID,
+      text: "Spoof",
+      messageType: "TEXT",
+      seen: false,
+      audioDurationSec: 0,
+      deleted: true,
+      createdAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_spoof_admin").set({
+      participantIds: [ALICE_UID, BOB_UID],
+      senderId: ALICE_UID,
+      text: "Spoof",
+      messageType: "TEXT",
+      seen: false,
+      audioDurationSec: 0,
+      hiddenByAdmin: true,
+      moderationReason: "Fake",
+      createdAt: now,
+    })
+  );
+
+  // 3. Soft-delete: other participant CANNOT delete sender's message; sender CAN soft-delete own
+  await assertFails(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_audio").update({
+      deleted: true,
+      text: "",
+      mediaKey: "",
+      audioDataUrl: "",
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_audio").update({
+      deleted: true,
+      text: "",
+      mediaKey: "",
+      audioDataUrl: "",
+    })
+  );
+
+  // 4. Create second message for admin moderation test
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_reported").set({
+      participantIds: [ALICE_UID, BOB_UID],
+      senderId: BOB_UID,
+      text: "Link suspeito",
+      messageType: "TEXT",
+      seen: false,
+      audioDurationSec: 0,
+      deleted: false,
+      createdAt: now,
+    })
+  );
+
+  // Non-participant & participants CANNOT set hiddenByAdmin or read unauthorized messages
+  await assertFails(
+    eveDb.collection("chats").doc(chatId).collection("messages").doc("msg_reported").get()
+  );
+  await assertFails(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_reported").update({
+      hiddenByAdmin: true,
+      moderationReason: "Tentativa indevida",
+    })
+  );
+
+  // Verified admin with MANAGE_REPORTS CAN get and hide the reported message
+  await assertSucceeds(
+    adminDb.collection("chats").doc(chatId).collection("messages").doc("msg_reported").get()
+  );
+  await assertSucceeds(
+    adminDb.collection("chats").doc(chatId).collection("messages").doc("msg_reported").update({
+      hiddenByAdmin: true,
+      moderationReason: "Removida pela moderação por violação de segurança.",
+    })
+  );
+});
+
+test("Posts pinned & polls, pollVotes ownership, and announcements restricted to principal admin", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const removedEmailDb = testEnv.authenticatedContext("removed_uid", {
+    email: "eumariaemanuelly221@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const superDb = testEnv.authenticatedContext("super_uid", {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const now = pastDate(1000);
+
+  // 1. Author creates post with pinned=false and valid poll
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_poll").set({
+      authorId: ALICE_UID,
+      authorName: "Alice",
+      authorHandle: "alice",
+      caption: "Vote na melhor foto!",
+      mediaKeys: ["rooftop"],
+      mediaType: "PHOTO",
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      hidden: false,
+      pinned: false,
+      pollQuestion: "Qual você prefere?",
+      pollOptions: ["Rooftop", "Studio", "Sunset"],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Author can pin own post; Bob cannot pin Alice's post
+  await assertFails(
+    bobDb.collection("posts").doc("post_poll").update({ pinned: true, updatedAt: pastDate(500) })
+  );
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_poll").update({ pinned: true, updatedAt: pastDate(500) })
+  );
+
+  // 2. Poll votes: signed-in read, owner vote/update, spoof and out-of-range optionIndex blocked
+  await assertSucceeds(
+    bobDb.collection("posts").doc("post_poll").collection("pollVotes").doc(BOB_UID).set({
+      userId: BOB_UID,
+      optionIndex: 1,
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_poll").collection("pollVotes").get()
+  );
+  await assertSucceeds(
+    bobDb.collection("posts").doc("post_poll").collection("pollVotes").doc(BOB_UID).set({
+      userId: BOB_UID,
+      optionIndex: 2,
+      createdAt: pastDate(200),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("posts").doc("post_poll").collection("pollVotes").doc(BOB_UID).set({
+      userId: BOB_UID,
+      optionIndex: 0,
+      createdAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("posts").doc("post_poll").collection("pollVotes").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      optionIndex: 4,
+      createdAt: now,
+    })
+  );
+
+  // 3. Official announcements: only verified weslleyizidro0@gmail.com can create/update/delete; all signed-in can read
+  const annPayload = {
+    title: "Novidade no Zuppy",
+    message: "Agora você pode criar enquetes e fixar posts no topo do perfil!",
+    severity: "UPDATE",
+    active: true,
+    authorUid: "super_uid",
+    authorName: "Weslley",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertFails(
+    aliceDb.collection("announcements").doc("ann_1").set({ ...annPayload, authorUid: ALICE_UID })
+  );
+  await assertFails(
+    removedEmailDb.collection("announcements").doc("ann_1").set({ ...annPayload, authorUid: "removed_uid" })
+  );
+  await assertSucceeds(superDb.collection("announcements").doc("ann_1").set(annPayload));
+  await assertSucceeds(aliceDb.collection("announcements").doc("ann_1").get());
+  await assertSucceeds(
+    superDb.collection("announcements").doc("ann_1").update({ active: false, updatedAt: pastDate(100) })
+  );
+  await assertFails(aliceDb.collection("announcements").doc("ann_1").delete());
+  await assertSucceeds(superDb.collection("announcements").doc("ann_1").delete());
+});
+
+test("Legacy null fields on users/{uid}: owner presence update, full edit, cross-user block, and principal admin update", async () => {
+  const legacyUid = "legacy_user_1";
+  const adminUid = "super_uid";
+  const now = pastDate(1000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(legacyUid).set({
+      uid: legacyUid,
+      displayName: "Weslley Legacy",
+      handle: "weslley_leg",
+      bio: null,
+      avatarKey: null,
+      coverKey: null,
+      privateAccount: false,
+      verified: true,
+      badgeType: null,
+      online: false,
+      suspended: false,
+      banned: null,
+      banReason: null,
+      suspendReason: null,
+      bannedAt: null,
+      followersCount: 0,
+      followingCount: 0,
+      postsCount: 0,
+      createdAt: pastDate(5000),
+      updatedAt: pastDate(2000),
+    });
+  });
+
+  const legacyOwnerDb = testEnv.authenticatedContext(legacyUid, {
+    email: "legacy@example.com",
+    email_verified: true,
+  }).firestore();
+  const otherDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+  const superDb = testEnv.authenticatedContext(adminUid, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  // Owner can update online + updatedAt even with legacy null fields
+  await assertSucceeds(
+    legacyOwnerDb.collection("users").doc(legacyUid).update({
+      online: true,
+      updatedAt: now,
+    })
+  );
+
+  // Owner can update allowed profile field while legacy null fields remain
+  await assertSucceeds(
+    legacyOwnerDb.collection("users").doc(legacyUid).update({
+      displayName: "Weslley Updated",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Non-owner cannot hijack online status
+  await assertFails(
+    otherDb.collection("users").doc(legacyUid).update({
+      online: false,
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Owner cannot self-ban via presence update
+  await assertFails(
+    legacyOwnerDb.collection("users").doc(legacyUid).update({
+      online: true,
+      banned: false,
+      updatedAt: pastDate(250),
+    })
+  );
+
+  // Principal verified admin (weslleyizidro0@gmail.com) can update legacy user doc
+  await assertSucceeds(
+    superDb.collection("users").doc(legacyUid).update({
+      verified: true,
+      badgeType: "OFFICIAL",
+      updatedAt: pastDate(100),
+    })
+  );
 });

@@ -8,6 +8,8 @@
     <string name="nav_profile">Perfil</string>
     <string name="sign_in_google">Entrar com Google</string>
     <string name="sign_out">Sair da conta</string>
+    <string name="switch_account">Alterar conta</string>
+    <string name="cd_switch_account">Alterar conta</string>
     <string name="create_new">Criar</string>
     <string name="notifications_title">Notificações</string>
     <string name="admin_panel_title">Painel Admin</string>

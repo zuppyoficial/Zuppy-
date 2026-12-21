@@ -111,11 +111,36 @@ export function formatRelativeTime(ts) {
 }
 
 export function effectiveBadgeType(user) {
-  if (!user) return "NONE";
+  if (!user || !user.verified) return "NONE";
   if (user.badgeType && ["VERIFIED", "CREATOR", "OFFICIAL"].includes(user.badgeType)) {
     return user.badgeType;
   }
-  return user.verified ? "VERIFIED" : "NONE";
+  return "VERIFIED";
+}
+
+export function badgeMetaForType(type) {
+  if (type === "OFFICIAL") {
+    return {
+      shortLabel: "Oficial",
+      title: "Selo Oficial",
+      cls: "badge-official",
+      meaning: "Empresas, marcas ou organizações cuja representação oficial foi confirmada pelo Zuppy."
+    };
+  }
+  if (type === "CREATOR") {
+    return {
+      shortLabel: "Criador",
+      title: "Selo Criador",
+      cls: "badge-blue",
+      meaning: "Criadores de conteúdo digital autênticos avaliados e aprovados pela equipe do Zuppy."
+    };
+  }
+  return {
+    shortLabel: "Verificado",
+    title: "Selo Verificado",
+    cls: "badge-blue",
+    meaning: "Identidade confirmada pela equipe autorizada de autenticidade do Zuppy."
+  };
 }
 
 /* Mesmo ícone oficial de autenticidade para todos os selos:
@@ -123,17 +148,25 @@ export function effectiveBadgeType(user) {
 export function verifiedBadgeHtml(user, size = 16) {
   const type = effectiveBadgeType(user);
   if (type === "NONE") return "";
-  const isOfficial = type === "OFFICIAL";
-  const cls = isOfficial ? "verified-badge badge-official" : "verified-badge badge-blue";
-  const label = isOfficial
-    ? "Selo Oficial (Empresa/Organização)"
-    : type === "CREATOR"
-      ? "Selo de Criador"
-      : "Conta Verificada";
-  return `<span class="${cls}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">
+  const meta = badgeMetaForType(type);
+  const label = `${meta.title} — ${meta.meaning}`;
+  return `<span class="verified-badge ${meta.cls}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">
     <svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M12 2l2.39 2.09 3.16-.27.86 3.06 2.75 1.56-.86 3.06.86 3.06-2.75 1.56-.86 3.06-3.16-.27L12 22l-2.39-2.09-3.16.27-.86-3.06L2.84 15.56l.86-3.06-.86-3.06 2.75-1.56.86-3.06 3.16.27L12 2zm-1.15 13.9l5.35-5.35-1.41-1.41-3.94 3.94-1.76-1.76-1.41 1.41 3.17 3.17z"/>
     </svg>
+  </span>`;
+}
+
+export function verifiedBadgePillHtml(user) {
+  const type = effectiveBadgeType(user);
+  if (type === "NONE") return "";
+  const meta = badgeMetaForType(type);
+  const label = `${meta.title} — ${meta.meaning}`;
+  return `<span class="verified-badge-pill ${meta.cls}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M12 2l2.39 2.09 3.16-.27.86 3.06 2.75 1.56-.86 3.06.86 3.06-2.75 1.56-.86 3.06-3.16-.27L12 22l-2.39-2.09-3.16.27-.86-3.06L2.84 15.56l.86-3.06-.86-3.06 2.75-1.56.86-3.06 3.16.27L12 2zm-1.15 13.9l5.35-5.35-1.41-1.41-3.94 3.94-1.76-1.76-1.41 1.41 3.17 3.17z"/>
+    </svg>
+    <span>${escapeHtml(meta.title)}</span>
   </span>`;
 }
 

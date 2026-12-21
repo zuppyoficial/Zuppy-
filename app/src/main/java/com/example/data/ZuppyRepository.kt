@@ -48,9 +48,27 @@ class ZuppyRepository(
 
     suspend fun ensureUserProfile(user: FirebaseUser): Result<Unit> {
         val uid = user.uid
-        return try {
-            val userRef = db.collection("users").document(uid)
-            val privateRef = userRef.collection("private").document("info")
+        val userRef = db.collection("users").document(uid)
+        val privateRef = userRef.collection("private").document("info")
+        val settingsRef = userRef.collection("settings").document("preferences")
+        var firstError: Exception? = null
+
+        val existingSettings: UserSettings? = try {
+            val settingsSnap = settingsRef.get().await()
+            if (settingsSnap.exists()) {
+                settingsSnap.toObject(UserSettings::class.java, est) ?: UserSettings()
+            } else {
+                null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, "users/$uid/settings/preferences")
+            firstError = firstError ?: e
+            null
+        }
+
+        try {
             val snap = userRef.get().await()
             if (!snap.exists()) {
                 val baseHandle = (user.email?.substringBefore("@") ?: user.displayName ?: "zuppy")
@@ -59,7 +77,7 @@ class ZuppyRepository(
                     .take(20)
                     .ifBlank { "zuppyuser" }
                 val handle = if (baseHandle.length < 3) "${baseHandle}zup" else baseHandle
-                val displayName = (user.displayName ?: "Criador Zuppy").take(60)
+                val displayName = user.displayName?.trim().orEmpty().ifBlank { "Criador Zuppy" }.take(60)
                 val payload = mapOf(
                     "uid" to uid,
                     "displayName" to displayName,
@@ -80,11 +98,19 @@ class ZuppyRepository(
                 )
                 userRef.set(payload).await()
             } else {
+                val shouldShowOnline = existingSettings?.showOnlineStatus ?: true
                 userRef.update(
-                    mapOf("online" to true, "updatedAt" to FieldValue.serverTimestamp())
+                    mapOf("online" to shouldShowOnline, "updatedAt" to FieldValue.serverTimestamp())
                 ).await()
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "users/$uid")
+            firstError = firstError ?: e
+        }
 
+        try {
             val privSnap = privateRef.get().await()
             if (!privSnap.exists()) {
                 val privPayload = mapOf(
@@ -96,27 +122,32 @@ class ZuppyRepository(
                 )
                 privateRef.set(privPayload).await()
             }
-
-            // Initialize owner settings document and record login session entry
-            val settingsRef = userRef.collection("settings").document("preferences")
-            val settingsSnap = settingsRef.get().await()
-            val timestampLabel = java.text.SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR")).format(Date())
-            val loginEntry = "Android • Google • $timestampLabel"
-            if (!settingsSnap.exists()) {
-                val initialSettings = UserSettings(loginHistory = listOf(loginEntry))
-                settingsRef.set(initialSettings.toFirestoreMap(FieldValue.serverTimestamp())).await()
-            } else {
-                val current = settingsSnap.toObject(UserSettings::class.java, est) ?: UserSettings()
-                val updatedLogins = (listOf(loginEntry) + current.loginHistory).take(30)
-                settingsRef.set(current.copy(loginHistory = updatedLogins).toFirestoreMap(FieldValue.serverTimestamp())).await()
-            }
-            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, "users/$uid")
-            Result.failure(e)
+            handleFirestoreError(e, OperationType.WRITE, "users/$uid/private/info")
+            firstError = firstError ?: e
         }
+
+        try {
+            // Initialize owner settings document and record login session entry
+            val timestampLabel = java.text.SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR")).format(Date())
+            val loginEntry = "Android • Google • $timestampLabel"
+            if (existingSettings == null) {
+                val initialSettings = UserSettings(loginHistory = listOf(loginEntry))
+                settingsRef.set(initialSettings.toFirestoreMap(FieldValue.serverTimestamp())).await()
+            } else {
+                val updatedLogins = (listOf(loginEntry) + existingSettings.loginHistory).take(30)
+                settingsRef.set(existingSettings.copy(loginHistory = updatedLogins).toFirestoreMap(FieldValue.serverTimestamp())).await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "users/$uid/settings/preferences")
+            firstError = firstError ?: e
+        }
+
+        return if (firstError == null) Result.success(Unit) else Result.failure(firstError)
     }
 
     fun observeUsers(uid: String): Flow<List<UserProfile>> =
@@ -262,7 +293,9 @@ class ZuppyRepository(
         caption: String,
         location: String,
         mediaKeys: List<String>,
-        mediaType: String
+        mediaType: String,
+        pollQuestion: String = "",
+        pollOptions: List<String> = emptyList()
     ): Result<String> {
         val path = "posts"
         return try {
@@ -276,7 +309,9 @@ class ZuppyRepository(
             }
             val hashtags = extractHashtags(caption)
             val tagged = extractMentions(caption)
-            val payload = mapOf(
+            val cleanPollQ = pollQuestion.trim().take(160)
+            val cleanPollOpts = pollOptions.map { it.trim().take(60) }.filter { it.isNotBlank() }.take(4)
+            val payload = mutableMapOf<String, Any>(
                 "authorId" to uid,
                 "authorName" to author.displayName.take(60).ifBlank { "Criador Zuppy" },
                 "authorHandle" to author.handle.take(30).ifBlank { "zuppy" },
@@ -291,9 +326,14 @@ class ZuppyRepository(
                 "commentsCount" to 0L,
                 "sharesCount" to 0L,
                 "hidden" to false,
+                "pinned" to false,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (cleanPollQ.isNotBlank() && cleanPollOpts.size >= 2) {
+                payload["pollQuestion"] = cleanPollQ
+                payload["pollOptions"] = cleanPollOpts
+            }
             docRef.set(payload).await()
             db.collection("users").document(uid).update(
                 mapOf("postsCount" to FieldValue.increment(1), "updatedAt" to FieldValue.serverTimestamp())
@@ -306,6 +346,94 @@ class ZuppyRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun togglePostPinned(postId: String, pinned: Boolean): Result<Unit> =
+        runCatchingMutation(OperationType.UPDATE, "posts/$postId") {
+            requireUserId()
+            db.collection("posts").document(postId).update(
+                mapOf(
+                    "pinned" to pinned,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+
+    fun observePollVotes(postId: String, uid: String): Flow<List<PollVote>> =
+        db.collection("posts").document(postId).collection("pollVotes")
+            .snapshots()
+            .map { snap -> snap.toObjects(PollVote::class.java, est) }
+            .logFirestoreErrors(OperationType.LIST, "posts/$postId/pollVotes", uid)
+
+    suspend fun voteOnPoll(postId: String, optionIndex: Int): Result<Unit> =
+        runCatchingMutation(OperationType.WRITE, "posts/$postId/pollVotes") {
+            val uid = requireUserId()
+            val safeIndex = optionIndex.coerceIn(0, 3)
+            db.collection("posts").document(postId).collection("pollVotes").document(uid).set(
+                mapOf(
+                    "userId" to uid,
+                    "optionIndex" to safeIndex,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+
+    fun observeAnnouncements(uid: String): Flow<List<OfficialAnnouncement>> =
+        db.collection("announcements")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(OfficialAnnouncement::class.java, est)
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .logFirestoreErrors(OperationType.LIST, "announcements", uid)
+
+    suspend fun publishAnnouncement(
+        admin: UserProfile,
+        title: String,
+        message: String,
+        severity: String
+    ): Result<String> {
+        val path = "announcements"
+        return try {
+            val uid = requireUserId()
+            val safeSeverity = if (severity in setOf("INFO", "UPDATE", "ALERT")) severity else "INFO"
+            val docRef = db.collection("announcements").document()
+            docRef.set(
+                mapOf(
+                    "title" to title.trim().take(80),
+                    "message" to message.trim().take(280),
+                    "severity" to safeSeverity,
+                    "active" to true,
+                    "authorUid" to uid,
+                    "authorName" to admin.displayName.take(80).ifBlank { "Zuppy Oficial" },
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setAnnouncementActive(announcementId: String, active: Boolean): Result<Unit> =
+        runCatchingMutation(OperationType.UPDATE, "announcements/$announcementId") {
+            requireUserId()
+            db.collection("announcements").document(announcementId).update(
+                mapOf(
+                    "active" to active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+
+    suspend fun deleteAnnouncement(announcementId: String): Result<Unit> =
+        runCatchingMutation(OperationType.DELETE, "announcements/$announcementId") {
+            requireUserId()
+            db.collection("announcements").document(announcementId).delete().await()
+        }
 
     suspend fun updatePost(postId: String, caption: String, location: String): Result<Unit> =
         runCatchingMutation(OperationType.UPDATE, "posts/$postId") {
@@ -741,7 +869,11 @@ class ZuppyRepository(
         text: String,
         mediaKey: String = "",
         messageType: String = "TEXT",
-        audioDurationSec: Long = 0L
+        audioDurationSec: Long = 0L,
+        audioDataUrl: String = "",
+        replyToMessageId: String = "",
+        replyToText: String = "",
+        replyToSenderId: String = ""
     ): Result<Unit> = runCatchingMutation(OperationType.CREATE, "chats/${chat.id}/messages") {
         val uid = requireUserId()
         val otherUid = chat.otherUserId(uid)
@@ -750,11 +882,20 @@ class ZuppyRepository(
             "senderId" to uid,
             "messageType" to messageType,
             "seen" to false,
+            "deleted" to false,
             "audioDurationSec" to audioDurationSec.coerceIn(0L, 600L),
             "createdAt" to FieldValue.serverTimestamp()
         )
         if (text.isNotBlank()) msgPayload["text"] = text.trim().take(1000)
         if (mediaKey.isNotBlank()) msgPayload["mediaKey"] = mediaKey.take(500)
+        if (audioDataUrl.isNotBlank() && audioDataUrl.length <= 200_000) {
+            msgPayload["audioDataUrl"] = audioDataUrl
+        }
+        if (replyToMessageId.isNotBlank()) {
+            msgPayload["replyToMessageId"] = replyToMessageId.take(128)
+            msgPayload["replyToText"] = replyToText.trim().take(200)
+            msgPayload["replyToSenderId"] = replyToSenderId.take(128)
+        }
 
         db.collection("chats").document(chat.id).collection("messages").document().set(msgPayload).await()
         val preview = when (messageType) {
@@ -796,6 +937,61 @@ class ZuppyRepository(
                     .update(mapOf("seen" to true)).await()
             }
         }
+
+    suspend fun softDeleteChatMessage(chatId: String, messageId: String): Result<Unit> =
+        runCatchingMutation(OperationType.UPDATE, "chats/$chatId/messages/$messageId") {
+            db.collection("chats").document(chatId).collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "deleted" to true,
+                        "text" to "",
+                        "mediaKey" to "",
+                        "audioDataUrl" to ""
+                    )
+                ).await()
+        }
+
+    suspend fun adminHideChatMessage(targetId: String, reason: String): Result<Unit> =
+        runCatchingMutation(OperationType.UPDATE, "chats/messages/$targetId") {
+            val (chatId, messageId) = parseChatMessageTargetId(targetId)
+                ?: throw IllegalArgumentException("Identificador de mensagem inválido.")
+            val cleanReason = reason.trim().take(300).ifBlank { "Mensagem ocultada pela moderação." }
+            db.collection("chats").document(chatId).collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "hiddenByAdmin" to true,
+                        "moderationReason" to cleanReason
+                    )
+                ).await()
+            logAdminAction(
+                action = "CHAT_MESSAGE_HIDDEN",
+                targetType = "MESSAGE",
+                targetId = targetId,
+                details = "Mensagem ocultada pela moderação: $cleanReason"
+            )
+        }
+
+    suspend fun markNotificationRead(notifId: String): Result<Unit> =
+        runCatchingMutation(OperationType.UPDATE, "notifications/$notifId") {
+            if (notifId.isBlank()) return@runCatchingMutation
+            db.collection("notifications").document(notifId)
+                .update(mapOf("read" to true)).await()
+        }
+
+    private fun parseChatMessageTargetId(targetId: String): Pair<String, String>? {
+        val clean = targetId.trim()
+        if (clean.contains("__")) {
+            val idx = clean.lastIndexOf("__")
+            val chatId = clean.substring(0, idx)
+            val msgId = clean.substring(idx + 2)
+            if (chatId.isNotBlank() && msgId.isNotBlank()) return chatId to msgId
+        }
+        val idx = clean.lastIndexOf('_')
+        if (idx > 0 && idx < clean.lastIndex) {
+            return clean.substring(0, idx) to clean.substring(idx + 1)
+        }
+        return null
+    }
 
     // --- Notifications ---
 
@@ -1011,6 +1207,9 @@ class ZuppyRepository(
         }
 
         if (existingAdmin != null) {
+            if (existingAdmin.role == "SUPER_ADMIN") {
+                return AdminAccessResult.Denied
+            }
             return if (existingAdmin.isActive) {
                 runCatching {
                     db.collection("admins").document(user.uid).update(
@@ -2100,6 +2299,19 @@ class ZuppyRepository(
                 .await()
         }
 
+    suspend fun setOnlineStatus(online: Boolean): Result<Unit> =
+        runCatchingMutation(OperationType.UPDATE, "users/online") {
+            val uid = requireUserId()
+            db.collection("users").document(uid)
+                .update(
+                    mapOf(
+                        "online" to online,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+        }
+
     fun observeSavedCollections(uid: String): Flow<List<SavedCollection>> =
         db.collection("users").document(uid).collection("collections")
             .snapshots()
@@ -2197,6 +2409,242 @@ class ZuppyRepository(
             )
         }
 
+    // --- Help Center Support Tickets & Live Chat ---
+
+    fun observeUserSupportTickets(uid: String): Flow<List<SupportTicket>> =
+        db.collection("supportTickets")
+            .whereEqualTo("userId", uid)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(SupportTicket::class.java, est)
+                    .sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+            }
+            .logFirestoreErrors(OperationType.LIST, "supportTickets", uid)
+
+    fun observeAllSupportTicketsForAdmin(uid: String): Flow<List<SupportTicket>> =
+        db.collection("supportTickets")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(SupportTicket::class.java, est)
+                    .sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+            }
+            .logFirestoreErrors(OperationType.LIST, "supportTickets", uid)
+
+    fun observeSupportMessages(
+        ticketId: String,
+        ticketOwnerUid: String,
+        viewerUid: String,
+        isAdmin: Boolean
+    ): Flow<List<SupportMessage>> {
+        val base = db.collection("supportTickets").document(ticketId).collection("messages")
+        val query = if (isAdmin) base else base.whereEqualTo("ticketOwnerUid", ticketOwnerUid)
+        return query
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(SupportMessage::class.java, est)
+                    .sortedBy { it.createdAt ?: Timestamp(Long.MAX_VALUE / 2, 0) }
+            }
+            .logFirestoreErrors(OperationType.LIST, "supportTickets/$ticketId/messages", viewerUid)
+    }
+
+    suspend fun createSupportTicket(
+        user: UserProfile,
+        subject: String,
+        category: String,
+        firstMessage: String
+    ): Result<SupportTicket> = try {
+        val uid = requireUserId()
+        val cleanSubject = subject.trim().take(100)
+        val cleanMessage = firstMessage.trim().take(1000)
+        val validCategory = if (category in setOf("PROBLEMA", "CONTA", "ERRO", "DENUNCIA", "OUTRO")) category else "PROBLEMA"
+        val cleanName = user.displayName.trim().take(60).ifBlank { "Usuário Zuppy" }
+        val cleanHandle = user.handle.trim().take(30).ifBlank { "usuario" }
+        val preview = cleanMessage.take(500)
+
+        val ticketRef = db.collection("supportTickets").document()
+        val ticketPayload = mutableMapOf<String, Any>(
+            "userId" to uid,
+            "userName" to cleanName,
+            "userHandle" to cleanHandle,
+            "subject" to cleanSubject,
+            "category" to validCategory,
+            "status" to "OPEN",
+            "lastMessageText" to preview,
+            "lastSenderRole" to "USER",
+            "unreadByAdmin" to true,
+            "unreadByUser" to false,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (user.avatarKey.isNotBlank()) {
+            ticketPayload["userAvatarKey"] = user.avatarKey.trim().take(500)
+        }
+        // Write ticket first so rules get() on the message subcollection sees the created ticket doc.
+        ticketRef.set(ticketPayload).await()
+
+        val msgPayload = mapOf(
+            "ticketOwnerUid" to uid,
+            "senderId" to uid,
+            "senderName" to cleanName,
+            "senderRole" to "USER",
+            "text" to cleanMessage,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        ticketRef.collection("messages").document().set(msgPayload).await()
+
+        Result.success(
+            SupportTicket(
+                id = ticketRef.id,
+                userId = uid,
+                userName = cleanName,
+                userHandle = cleanHandle,
+                userAvatarKey = user.avatarKey.trim().take(500),
+                subject = cleanSubject,
+                category = validCategory,
+                status = "OPEN",
+                lastMessageText = preview,
+                lastSenderRole = "USER",
+                unreadByAdmin = true,
+                unreadByUser = false,
+                createdAt = Timestamp.now(),
+                updatedAt = Timestamp.now()
+            )
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.CREATE, "supportTickets")
+        Result.failure(e)
+    }
+
+    suspend fun sendSupportMessage(
+        ticket: SupportTicket,
+        sender: UserProfile,
+        text: String,
+        asAdmin: Boolean
+    ): Result<Unit> = runCatchingMutation(OperationType.CREATE, "supportTickets/${ticket.id}/messages") {
+        val uid = requireUserId()
+        val cleanText = text.trim().take(1000)
+        if (cleanText.isBlank()) return@runCatchingMutation
+        val senderName = if (asAdmin) {
+            (auth.currentUser?.displayName ?: sender.displayName).trim().take(60).ifBlank { "Suporte Zuppy" }
+        } else {
+            sender.displayName.trim().take(60).ifBlank { "Usuário Zuppy" }
+        }
+        val senderRole = if (asAdmin) "ADMIN" else "USER"
+        val ownerUid = ticket.userId.ifBlank { uid }
+
+        db.collection("supportTickets").document(ticket.id)
+            .collection("messages").document()
+            .set(
+                mapOf(
+                    "ticketOwnerUid" to ownerUid,
+                    "senderId" to uid,
+                    "senderName" to senderName,
+                    "senderRole" to senderRole,
+                    "text" to cleanText,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+        val preview = cleanText.take(500)
+        if (asAdmin) {
+            val nextStatus = if (ticket.status == "OPEN") "IN_PROGRESS" else ticket.status
+            db.collection("supportTickets").document(ticket.id).update(
+                mapOf(
+                    "status" to nextStatus,
+                    "lastMessageText" to preview,
+                    "lastSenderRole" to "ADMIN",
+                    "unreadByAdmin" to false,
+                    "unreadByUser" to true,
+                    "assignedAdminUid" to uid.take(128),
+                    "assignedAdminName" to senderName.take(80),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            if (ownerUid != uid) {
+                sendNotification(
+                    recipientId = ownerUid,
+                    actor = sender.copy(
+                        displayName = "Suporte Zuppy",
+                        handle = "suportezuppy"
+                    ),
+                    type = "MESSAGE",
+                    message = "Suporte Zuppy: ${cleanText.take(140)}",
+                    targetId = ticket.id
+                )
+            }
+        } else {
+            val nextStatus = if (ticket.status == "RESOLVED") "OPEN" else ticket.status
+            db.collection("supportTickets").document(ticket.id).update(
+                mapOf(
+                    "status" to nextStatus,
+                    "lastMessageText" to preview,
+                    "lastSenderRole" to "USER",
+                    "unreadByAdmin" to true,
+                    "unreadByUser" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
+
+    suspend fun markSupportTicketRead(ticket: SupportTicket, asAdmin: Boolean): Result<Unit> =
+        runCatchingMutation(OperationType.UPDATE, "supportTickets/${ticket.id}") {
+            if (asAdmin && ticket.unreadByAdmin) {
+                db.collection("supportTickets").document(ticket.id).update(
+                    mapOf(
+                        "unreadByAdmin" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else if (!asAdmin && ticket.unreadByUser) {
+                db.collection("supportTickets").document(ticket.id).update(
+                    mapOf(
+                        "unreadByUser" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
+
+    suspend fun updateSupportTicketStatus(
+        ticket: SupportTicket,
+        newStatus: String,
+        asAdmin: Boolean,
+        adminName: String = ""
+    ): Result<Unit> = runCatchingMutation(OperationType.UPDATE, "supportTickets/${ticket.id}") {
+        val uid = requireUserId()
+        if (asAdmin) {
+            val safeStatus = if (newStatus in setOf("OPEN", "IN_PROGRESS", "RESOLVED")) newStatus else "OPEN"
+            db.collection("supportTickets").document(ticket.id).update(
+                mapOf(
+                    "status" to safeStatus,
+                    "unreadByAdmin" to false,
+                    "assignedAdminUid" to uid.take(128),
+                    "assignedAdminName" to adminName.trim().take(80).ifBlank { "Suporte Zuppy" },
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logAdminAction(
+                action = "SUPPORT_STATUS_UPDATE",
+                targetType = "SUPPORT_TICKET",
+                targetId = ticket.id,
+                details = "Chamado \"${ticket.subject.take(60)}\" de @${ticket.userHandle} alterado para ${supportStatusLabel(safeStatus)}."
+            )
+        } else if (newStatus in setOf("OPEN", "RESOLVED")) {
+            db.collection("supportTickets").document(ticket.id).update(
+                mapOf(
+                    "status" to newStatus,
+                    "lastSenderRole" to "USER",
+                    "unreadByAdmin" to true,
+                    "unreadByUser" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
+
     private suspend fun runCatchingMutation(
         op: OperationType,
         path: String,
@@ -2212,9 +2660,8 @@ class ZuppyRepository(
     }
 
     companion object {
-        const val ADMIN_EMAIL = "eumariaemanuelly221@gmail.com"
+        const val ADMIN_EMAIL = "weslleyizidro0@gmail.com"
         val PRINCIPAL_ADMIN_EMAILS: Set<String> = setOf(
-            "eumariaemanuelly221@gmail.com",
             "weslleyizidro0@gmail.com"
         )
 

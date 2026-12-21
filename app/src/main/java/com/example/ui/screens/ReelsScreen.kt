@@ -342,9 +342,16 @@ fun ReelsScreen(
         CommentsSheet(
             title = "Comentários do Reel",
             commentsFlow = remember(reel.id) { viewModel.observeReelComments(reel.id) },
+            currentUid = viewModel.currentUser.uid,
             verifiedBadgeMap = verifiedBadgeMap,
             onDismiss = { commentingReel = null },
-            onSend = { viewModel.addReelComment(reel, it) }
+            onSend = { viewModel.addReelComment(reel, it) },
+            onReportComment = { comment, reason ->
+                val snippet = comment.text.trim().take(80)
+                val formatted = "[Comentário de @${comment.authorHandle}] $reason" +
+                    if (snippet.isNotBlank()) " · \"$snippet\"" else ""
+                viewModel.submitReport("COMMENT", comment.id, formatted.take(300))
+            }
         )
     }
 

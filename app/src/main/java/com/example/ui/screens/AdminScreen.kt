@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -99,6 +100,7 @@ import com.example.data.Post
 import com.example.data.Reel
 import com.example.data.SafetyReport
 import com.example.data.Story
+import com.example.data.SupportTicket
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.VerificationEvidence
@@ -120,6 +122,7 @@ private enum class AdminTabKey(
     ANALYTICS("Principal", "Relatórios e Estatísticas", Icons.Rounded.Analytics),
     ALERTS("Principal", "Alertas", Icons.Rounded.NotificationsActive),
     REPORTS("Moderação", "Denúncias", Icons.Rounded.Flag),
+    SUPPORT("Moderação", "Central de Ajuda", Icons.Rounded.SupportAgent),
     SEALS("Moderação", "Selos e Verificação", Icons.Rounded.Verified),
     USERS("Moderação", "Usuários", Icons.Rounded.Group),
     POSTS("Moderação", "Publicações", Icons.Rounded.GridView),
@@ -166,11 +169,14 @@ fun AdminScreen(
     val verificationRequestsState by viewModel.adminVerificationRequestsState.collectAsStateWithLifecycle()
     val auditLogsState by viewModel.adminAuditLogsState.collectAsStateWithLifecycle()
     val commentsState by viewModel.adminCommentsState.collectAsStateWithLifecycle()
+    val adminSupportTicketsState by viewModel.adminSupportTicketsState.collectAsStateWithLifecycle()
+    val activeSupportMessagesState by viewModel.activeSupportMessagesState.collectAsStateWithLifecycle()
     val legalDocuments by viewModel.legalDocumentsState.collectAsStateWithLifecycle()
     val selectedLegalHistoryDocId by viewModel.selectedLegalHistoryDocId.collectAsStateWithLifecycle()
     val legalVersionsHistory by viewModel.selectedLegalVersionsState.collectAsStateWithLifecycle()
     val adminAcceptances by viewModel.adminAcceptancesState.collectAsStateWithLifecycle()
     val adminDataRequests by viewModel.adminDataRequestsState.collectAsStateWithLifecycle()
+    val announcementsState by viewModel.announcementsState.collectAsStateWithLifecycle()
 
     val users = (usersState as? UiState.Success)?.data.orEmpty()
     val verifiedBadgeMap = remember(users) { buildVerifiedBadgeMap(users) }
@@ -183,6 +189,8 @@ fun AdminScreen(
     val invites = (invitesState as? UiState.Success)?.data.orEmpty()
     val verificationRequests = (verificationRequestsState as? UiState.Success)?.data.orEmpty()
     val auditLogs = (auditLogsState as? UiState.Success)?.data.orEmpty()
+    val supportTickets = (adminSupportTicketsState as? UiState.Success)?.data.orEmpty()
+    val announcements = (announcementsState as? UiState.Success)?.data.orEmpty()
 
     val canUsers = currentAdmin?.hasPermission(AdminPermission.MANAGE_USERS) == true
     val canReports = currentAdmin?.hasPermission(AdminPermission.MANAGE_REPORTS) == true
@@ -201,8 +209,9 @@ fun AdminScreen(
         verificationRequests.filter { it.status == "PENDING" || it.status == "NEEDS_INFO" }
     }
     val pendingReportsCount = remember(reports) { reports.count { AdminAnalytics.isReportPending(it.status) } }
+    val pendingSupportCount = remember(supportTickets) { supportTickets.count { it.unreadByAdmin || it.status == "OPEN" } }
     val suspendedOrBannedUsers = remember(users) { users.filter { it.suspended || it.banned } }
-    val totalAlerts = (if (canReports) pendingReportsCount else 0) + (if (canSeals) pendingSeals.size else 0)
+    val totalAlerts = (if (canReports) pendingReportsCount else 0) + (if (canSeals) pendingSeals.size else 0) + pendingSupportCount
 
     var selectedPeriod by remember { mutableStateOf(AdminPeriod.DAILY) }
     val summary = remember(users, effectivePosts, reels, stories, reports) {
@@ -214,6 +223,40 @@ fun AdminScreen(
     val topUsers = remember(users, effectivePosts, reels) {
         AdminAnalytics.rankMostActiveUsers(users, effectivePosts, reels)
     }
+    val weeklyStats = remember(summary, effectivePosts, reels, stories, reports) {
+        val cutoffMs = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
+        AdminWeeklyStats(
+            newUsers = summary.newUsers7d,
+            newPosts = effectivePosts.count { AdminAnalytics.effectiveCreatedMs(it.createdAt) >= cutoffMs },
+            newReels = reels.count { AdminAnalytics.effectiveCreatedMs(it.createdAt) >= cutoffMs },
+            newStories = stories.count { AdminAnalytics.effectiveCreatedMs(it.createdAt) >= cutoffMs },
+            openReports = reports.count {
+                AdminAnalytics.isReportPending(it.status) && AdminAnalytics.effectiveCreatedMs(it.createdAt) >= cutoffMs
+            },
+            resolvedReports = reports.count {
+                !AdminAnalytics.isReportPending(it.status) && AdminAnalytics.effectiveCreatedMs(it.createdAt) >= cutoffMs
+            }
+        )
+    }
+    val openReportsByUser = remember(reports, effectivePosts, reels, stories) {
+        val postOwner = effectivePosts.associate { it.id to it.authorId }
+        val reelOwner = reels.associate { it.id to it.authorId }
+        val storyOwner = stories.associate { it.id to it.authorId }
+        val counts = mutableMapOf<String, Int>()
+        reports.filter { AdminAnalytics.isReportPending(it.status) }.forEach { rep ->
+            val targetUid = when (rep.targetType) {
+                "USER" -> rep.targetId
+                "POST" -> postOwner[rep.targetId]
+                "REEL" -> reelOwner[rep.targetId]
+                "STORY" -> storyOwner[rep.targetId]
+                else -> null
+            }?.takeIf { it.isNotBlank() }
+            if (targetUid != null) {
+                counts[targetUid] = (counts[targetUid] ?: 0) + 1
+            }
+        }
+        counts
+    }
 
     // Filters & Dialog States
     var usersSearch by remember { mutableStateOf("") }
@@ -223,6 +266,12 @@ fun AdminScreen(
     var reportsPriorityFilter by remember { mutableStateOf("ALL") }
     var postsFilter by remember { mutableStateOf("ALL") }
     var verifFilter by remember { mutableStateOf("PENDING") }
+    var supportSearch by remember { mutableStateOf("") }
+    var supportStatusFilter by remember { mutableStateOf("ALL") }
+    var activeSupportTicketId by remember { mutableStateOf<String?>(null) }
+    val activeSupportTicket = remember(supportTickets, activeSupportTicketId) {
+        activeSupportTicketId?.let { id -> supportTickets.firstOrNull { it.id == id } }
+    }
 
     var showInviteDialog by remember { mutableStateOf(false) }
     var editingMember by remember { mutableStateOf<AdminRole?>(null) }
@@ -246,7 +295,7 @@ fun AdminScreen(
 
     val navItems = remember(
         canStats, canReports, canSeals, canUsers, canPosts,
-        canStoriesReels, canComments, canAudit, pendingReportsCount, pendingSeals.size, totalAlerts
+        canStoriesReels, canComments, canAudit, pendingReportsCount, pendingSeals.size, pendingSupportCount, totalAlerts
     ) {
         buildList {
             if (canStats) {
@@ -255,6 +304,7 @@ fun AdminScreen(
             }
             add(AdminNavItem(AdminTabKey.ALERTS, totalAlerts))
             if (canReports) add(AdminNavItem(AdminTabKey.REPORTS, pendingReportsCount))
+            add(AdminNavItem(AdminTabKey.SUPPORT, pendingSupportCount))
             if (canSeals) add(AdminNavItem(AdminTabKey.SEALS, pendingSeals.size))
             if (canUsers) add(AdminNavItem(AdminTabKey.USERS))
             if (canPosts) add(AdminNavItem(AdminTabKey.POSTS))
@@ -281,7 +331,40 @@ fun AdminScreen(
         }
     }
 
+    LaunchedEffect(activeSupportTicket?.id, activeSupportTicket?.unreadByAdmin) {
+        activeSupportTicket?.let { t ->
+            if (t.unreadByAdmin) viewModel.markSupportTicketReadIfNeeded(t, asAdmin = true)
+        }
+    }
+
     ZuppyAdminTheme(darkMode = adminDarkMode) {
+        activeSupportTicket?.let { ticket ->
+            val ticketUserBadge = users.firstOrNull { it.uid == ticket.userId || it.id == ticket.userId }?.activeBadgeType()
+            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                SupportChatScreen(
+                    ticket = ticket,
+                    messagesState = activeSupportMessagesState,
+                    isAdminView = true,
+                    userBadge = ticketUserBadge,
+                    currentUserId = viewModel.currentUserId,
+                    onBack = {
+                        activeSupportTicketId = null
+                        viewModel.selectSupportTicket(null, asAdmin = true)
+                    },
+                    onSendMessage = { text ->
+                        viewModel.sendSupportMessage(ticket, text, asAdmin = true)
+                    },
+                    onChangeStatus = { status ->
+                        viewModel.updateSupportTicketStatus(ticket, status, asAdmin = true)
+                    },
+                    onOpenUserProfile = { uid ->
+                        onOpenUserProfile(uid)
+                    }
+                )
+            }
+            return@ZuppyAdminTheme
+        }
+
         previewingLegalDoc?.let { doc ->
             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 LegalDocumentScreen(
@@ -477,7 +560,7 @@ fun AdminScreen(
                                             color = AdminStatusDanger
                                         )
                                         Text(
-                                            "Proprietários principais: ${ZuppyRepository.PRINCIPAL_ADMIN_EMAILS.joinToString(" • ")}",
+                                            "Proprietário principal: ${ZuppyRepository.PRINCIPAL_ADMIN_EMAILS.joinToString(" • ")}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -558,11 +641,23 @@ fun AdminScreen(
                     when (activeTabKey) {
                         AdminTabKey.DASHBOARD -> adminDashboardOverviewTab(
                             summary = summary,
+                            weeklyStats = weeklyStats,
                             period = selectedPeriod,
                             onSelectPeriod = { selectedPeriod = it },
                             growthBuckets = growthBuckets,
                             activeAdminsCount = admins.count { it.isActive },
                             pendingSealsCount = pendingSeals.size,
+                            announcements = announcements,
+                            isPrincipalAdmin = isPrincipal,
+                            onPublishAnnouncement = { title, message, severity ->
+                                viewModel.adminPublishAnnouncement(title, message, severity)
+                            },
+                            onToggleAnnouncement = { ann, _ ->
+                                viewModel.adminToggleAnnouncement(ann)
+                            },
+                            onDeleteAnnouncement = { ann ->
+                                viewModel.adminDeleteAnnouncement(ann)
+                            },
                             onOpenReports = { selectedTabKey = AdminTabKey.REPORTS },
                             onOpenSeals = { selectedTabKey = AdminTabKey.SEALS },
                             onOpenAnalytics = { selectedTabKey = AdminTabKey.ANALYTICS }
@@ -598,13 +693,32 @@ fun AdminScreen(
 
                         AdminTabKey.REPORTS -> adminReportsCenterTab(
                             reports = reports,
+                            supportTickets = supportTickets,
                             statusFilter = reportsStatusFilter,
                             onSelectStatus = { reportsStatusFilter = it },
                             typeFilter = reportsTypeFilter,
                             onSelectType = { reportsTypeFilter = it },
                             priorityFilter = reportsPriorityFilter,
                             onSelectPriority = { reportsPriorityFilter = it },
-                            onOpenDecision = { decidingReport = it }
+                            onOpenDecision = { decidingReport = it },
+                            onOpenSupportTicket = { ticket ->
+                                selectedTabKey = AdminTabKey.SUPPORT
+                                activeSupportTicketId = ticket.id
+                                viewModel.selectSupportTicket(ticket, asAdmin = true)
+                            }
+                        )
+
+                        AdminTabKey.SUPPORT -> adminSupportCenterTab(
+                            tickets = supportTickets,
+                            userBadges = users.mapNotNull { u -> u.activeBadgeType()?.let { (u.uid.ifBlank { u.id }) to it } }.toMap(),
+                            searchQuery = supportSearch,
+                            onSearchChange = { supportSearch = it },
+                            statusFilter = supportStatusFilter,
+                            onSelectFilter = { supportStatusFilter = it },
+                            onOpenTicket = { ticket ->
+                                activeSupportTicketId = ticket.id
+                                viewModel.selectSupportTicket(ticket, asAdmin = true)
+                            }
                         )
 
                         AdminTabKey.SEALS -> adminVerificationCenterTab(
@@ -634,6 +748,7 @@ fun AdminScreen(
                             users = users,
                             userEmails = adminUserEmails,
                             admins = admins,
+                            openReportsByUser = openReportsByUser,
                             searchQuery = usersSearch,
                             onSearchChange = { usersSearch = it },
                             selectedFilter = usersFilter,
@@ -847,13 +962,14 @@ fun AdminScreen(
                 report = rep,
                 canHidePost = canHideContent || canDeletePosts,
                 onDismiss = { decidingReport = null },
-                onSubmit = { status, priority, note, hidePost ->
+                onSubmit = { status, priority, note, hidePost, hideMessage ->
                     viewModel.adminResolveReport(
                         report = rep,
                         status = status,
                         priority = priority,
                         resolutionNote = note,
-                        hideTargetPost = hidePost
+                        hideTargetPost = hidePost,
+                        hideTargetMessage = hideMessage
                     ) { decidingReport = null }
                 }
             )

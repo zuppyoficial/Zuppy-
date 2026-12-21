@@ -25,14 +25,19 @@ import com.example.data.LegalDocumentVersion
 import com.example.data.LegalPolicyRules
 import com.example.data.LegalRepository
 import com.example.data.LocalConsentDraftStore
+import com.example.data.OfficialAnnouncement
 import com.example.data.PlatformSettings
+import com.example.data.PollVote
 import com.example.data.Post
 import com.example.data.Reel
 import com.example.data.SafetyReport
 import com.example.data.SavedCollection
 import com.example.data.Story
 import com.example.data.StoryView
+import com.example.data.SupportMessage
+import com.example.data.SupportTicket
 import com.example.data.UiState
+import com.example.data.supportStatusLabel
 import com.example.data.UserPrivateInfo
 import com.example.data.UserProfile
 import com.example.data.UserSettings
@@ -134,6 +139,9 @@ class ZuppyViewModel(
     private val _activeChat = MutableStateFlow<ChatThread?>(null)
     val activeChat: StateFlow<ChatThread?> = _activeChat.asStateFlow()
 
+    private val _pendingSupportTicketId = MutableStateFlow<String?>(null)
+    val pendingSupportTicketId: StateFlow<String?> = _pendingSupportTicketId.asStateFlow()
+
     private val _selectedProfileUid = MutableStateFlow<String?>(null)
     val selectedProfileUid: StateFlow<String?> = _selectedProfileUid.asStateFlow()
 
@@ -148,6 +156,9 @@ class ZuppyViewModel(
 
     val feedPostsState: StateFlow<UiState<List<Post>>> =
         repository.observeFeedPosts(currentUserId).toUiState("feedPosts")
+
+    val announcementsState: StateFlow<UiState<List<OfficialAnnouncement>>> =
+        repository.observeAnnouncements(currentUserId).toUiState("announcements")
 
     val storiesState: StateFlow<UiState<List<Story>>> =
         repository.observeStories(currentUserId).toUiState("stories")
@@ -166,6 +177,34 @@ class ZuppyViewModel(
             if (thread == null) flowOf(emptyList())
             else repository.observeMessages(thread.id, currentUserId)
         }.toUiState("messages")
+
+    // --- Help Center Support Tickets & Live Chat ---
+    private val _activeSupportSession = MutableStateFlow<Pair<SupportTicket, Boolean>?>(null)
+
+    val userSupportTicketsState: StateFlow<UiState<List<SupportTicket>>> =
+        repository.observeUserSupportTickets(currentUserId).toUiState("userSupportTickets")
+
+    val adminSupportTicketsState: StateFlow<UiState<List<SupportTicket>>> =
+        _isAdmin
+            .flatMapLatest { admin ->
+                if (!admin) flowOf(emptyList())
+                else repository.observeAllSupportTicketsForAdmin(currentUserId)
+            }.toUiState("adminSupportTickets")
+
+    val activeSupportMessagesState: StateFlow<UiState<List<SupportMessage>>> =
+        _activeSupportSession
+            .flatMapLatest { session ->
+                if (session == null) flowOf(emptyList())
+                else {
+                    val (ticket, asAdmin) = session
+                    repository.observeSupportMessages(
+                        ticketId = ticket.id,
+                        ticketOwnerUid = ticket.userId.ifBlank { currentUserId },
+                        viewerUid = currentUserId,
+                        isAdmin = asAdmin
+                    )
+                }
+            }.toUiState("supportMessages")
 
     val adminReportsState: StateFlow<UiState<List<SafetyReport>>> =
         _currentAdminRole
@@ -566,11 +605,73 @@ class ZuppyViewModel(
         }
     }
 
-    fun createPost(caption: String, location: String, mediaKeys: List<String>, mediaType: String) {
+    fun createPost(
+        caption: String,
+        location: String,
+        mediaKeys: List<String>,
+        mediaType: String,
+        pollQuestion: String = "",
+        pollOptions: List<String> = emptyList()
+    ) {
         viewModelScope.launch {
-            repository.createPost(currentProfile, caption, location, mediaKeys, mediaType)
-                .onSuccess { emitMessage("Publicação criada com sucesso!") }
+            repository.createPost(currentProfile, caption, location, mediaKeys, mediaType, pollQuestion, pollOptions)
+                .onSuccess {
+                    emitMessage(
+                        if (pollQuestion.isNotBlank() && pollOptions.count { it.isNotBlank() } >= 2) {
+                            "Publicação com enquete criada!"
+                        } else {
+                            "Publicação criada com sucesso!"
+                        }
+                    )
+                }
                 .onFailure { emitMessage("Erro ao criar publicação.") }
+        }
+    }
+
+    fun togglePostPinned(post: Post) {
+        val next = !post.pinned
+        viewModelScope.launch {
+            repository.togglePostPinned(post.id, next)
+                .onSuccess { emitMessage(if (next) "Publicação fixada no topo do seu perfil!" else "Publicação desafixada.") }
+                .onFailure { emitMessage("Erro ao atualizar destaque da publicação.") }
+        }
+    }
+
+    fun observePollVotes(postId: String): Flow<List<PollVote>> =
+        repository.observePollVotes(postId, currentUserId)
+
+    fun voteOnPoll(postId: String, optionIndex: Int) {
+        viewModelScope.launch {
+            repository.voteOnPoll(postId, optionIndex)
+                .onFailure { emitMessage("Não foi possível registrar seu voto.") }
+        }
+    }
+
+    fun adminPublishAnnouncement(title: String, message: String, severity: String) {
+        if (title.trim().length < 2 || message.trim().length < 4) {
+            emitMessage("Preencha título e mensagem para o aviso oficial.")
+            return
+        }
+        viewModelScope.launch {
+            repository.publishAnnouncement(currentProfile, title, message, severity)
+                .onSuccess { emitMessage("Aviso oficial publicado para todos no Feed!") }
+                .onFailure { emitMessage("Erro ao publicar aviso oficial.") }
+        }
+    }
+
+    fun adminToggleAnnouncement(announcement: OfficialAnnouncement) {
+        viewModelScope.launch {
+            repository.setAnnouncementActive(announcement.id, !announcement.active)
+                .onSuccess { emitMessage(if (!announcement.active) "Aviso reativado." else "Aviso ocultado do Feed.") }
+                .onFailure { emitMessage("Erro ao atualizar aviso oficial.") }
+        }
+    }
+
+    fun adminDeleteAnnouncement(announcement: OfficialAnnouncement) {
+        viewModelScope.launch {
+            repository.deleteAnnouncement(announcement.id)
+                .onSuccess { emitMessage("Aviso oficial excluído.") }
+                .onFailure { emitMessage("Erro ao excluir aviso oficial.") }
         }
     }
 
@@ -659,6 +760,55 @@ class ZuppyViewModel(
         }
     }
 
+    fun replyToStory(story: Story, text: String, reactionEmoji: String = "") {
+        val cleanText = text.trim()
+        if (story.authorId == currentUserId) {
+            emitMessage("Você não pode responder ao próprio Story.")
+            return
+        }
+        if (cleanText.isBlank() && reactionEmoji.isBlank()) return
+        viewModelScope.launch {
+            if (reactionEmoji.isNotBlank()) {
+                repository.recordStoryView(story, currentProfile, reactionEmoji)
+            }
+            val users = (usersState.value as? UiState.Success)?.data.orEmpty()
+            val author = users.firstOrNull { it.uid == story.authorId || it.id == story.authorId }
+                ?: UserProfile(
+                    id = story.authorId,
+                    uid = story.authorId,
+                    displayName = story.authorName.ifBlank { "Usuário Zuppy" },
+                    handle = story.authorHandle.ifBlank { "zuppy" },
+                    avatarKey = story.authorAvatarKey
+                )
+            repository.getOrCreateChat(currentProfile, author)
+                .onSuccess { thread ->
+                    val messageText = when {
+                        cleanText.isNotBlank() && reactionEmoji.isNotBlank() ->
+                            "Reagiu $reactionEmoji ao seu Story: \"$cleanText\""
+                        cleanText.isNotBlank() ->
+                            "Respondeu ao seu Story: \"$cleanText\""
+                        else -> "Reagiu $reactionEmoji ao seu Story"
+                    }
+                    repository.sendMessage(
+                        chat = thread,
+                        sender = currentProfile,
+                        text = messageText,
+                        mediaKey = "",
+                        messageType = "TEXT",
+                        audioDurationSec = 0L
+                    ).onSuccess {
+                        emitMessage(
+                            if (cleanText.isNotBlank()) "Resposta enviada na conversa com @${author.handle}!"
+                            else "Reação $reactionEmoji enviada!"
+                        )
+                    }.onFailure {
+                        emitMessage("Não foi possível entregar sua resposta.")
+                    }
+                }
+                .onFailure { emitMessage("Não foi possível iniciar conversa para responder.") }
+        }
+    }
+
     // --- Reels Actions ---
 
     fun createReel(mediaKey: String, caption: String, musicTitle: String, musicArtist: String) {
@@ -729,12 +879,54 @@ class ZuppyViewModel(
         _activeChat.value = thread
     }
 
-    fun sendMessage(text: String, mediaKey: String = "", messageType: String = "TEXT", audioDurationSec: Long = 0L) {
+    fun sendMessage(
+        text: String,
+        mediaKey: String = "",
+        messageType: String = "TEXT",
+        audioDurationSec: Long = 0L,
+        audioDataUrl: String = "",
+        replyToMessageId: String = "",
+        replyToText: String = "",
+        replyToSenderId: String = ""
+    ) {
         val thread = _activeChat.value ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            repository.sendMessage(thread, currentProfile, text, mediaKey, messageType, audioDurationSec)
-                .onFailure { emitMessage("Erro ao enviar mensagem.") }
+            repository.sendMessage(
+                chat = thread,
+                sender = currentProfile,
+                text = text,
+                mediaKey = mediaKey,
+                messageType = messageType,
+                audioDurationSec = audioDurationSec,
+                audioDataUrl = audioDataUrl,
+                replyToMessageId = replyToMessageId,
+                replyToText = replyToText,
+                replyToSenderId = replyToSenderId
+            ).onFailure { emitMessage("Erro ao enviar mensagem.") }
         }
+    }
+
+    fun deleteChatMessage(chatId: String, messageId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.softDeleteChatMessage(chatId, messageId)
+                .onSuccess { emitMessage("Mensagem apagada.") }
+                .onFailure { emitMessage("Erro ao apagar mensagem.") }
+        }
+    }
+
+    fun openChatById(chatId: String): Boolean {
+        val list = (chatsState.value as? UiState.Success)?.data.orEmpty()
+        val found = list.firstOrNull { it.id == chatId } ?: return false
+        selectChat(found)
+        return true
+    }
+
+    fun openSupportTicketFromNotification(ticketId: String) {
+        _pendingSupportTicketId.value = ticketId
+    }
+
+    fun consumePendingSupportTicketId() {
+        _pendingSupportTicketId.value = null
     }
 
     fun markChatSeen(thread: ChatThread, messages: List<ChatMessage>) {
@@ -747,6 +939,12 @@ class ZuppyViewModel(
     }
 
     // --- Notifications ---
+
+    fun markNotificationRead(notifId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.markNotificationRead(notifId)
+        }
+    }
 
     fun markAllNotificationsRead() {
         val notifs = (notificationsState.value as? UiState.Success)?.data.orEmpty()
@@ -773,6 +971,7 @@ class ZuppyViewModel(
         priority: String? = null,
         resolutionNote: String = "",
         hideTargetPost: Boolean = false,
+        hideTargetMessage: Boolean = false,
         onDone: () -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -785,6 +984,9 @@ class ZuppyViewModel(
                 .onSuccess {
                     if (hideTargetPost && report.targetType == "POST") {
                         repository.adminTogglePostHidden(report.targetId, true, resolutionNote)
+                    }
+                    if (hideTargetMessage && report.targetType == "MESSAGE") {
+                        repository.adminHideChatMessage(report.targetId, resolutionNote)
                     }
                     emitMessage("Denúncia atualizada com sucesso.")
                     onDone()
@@ -1116,6 +1318,23 @@ class ZuppyViewModel(
         }
     }
 
+    fun updateShowOnlineStatus(show: Boolean) {
+        val next = currentSettings.copy(showOnlineStatus = show)
+        viewModelScope.launch {
+            val settingsRes = repository.saveUserSettings(next)
+            val profileRes = repository.setOnlineStatus(show)
+            if (settingsRes.isSuccess && profileRes.isSuccess) {
+                emitMessage(
+                    if (show) "Status online visível para outras pessoas."
+                    else "Status online ocultado."
+                )
+            } else {
+                val err = settingsRes.exceptionOrNull() ?: profileRes.exceptionOrNull()
+                emitMessage(err?.message ?: "Não foi possível atualizar o status online.")
+            }
+        }
+    }
+
     fun toggleFavoriteUser(targetUid: String) {
         val currentlyFav = targetUid in currentSettings.favoriteUserIds
         updateSettings(if (currentlyFav) "Removido dos favoritos." else "Adicionado aos favoritos!") { s ->
@@ -1345,6 +1564,80 @@ class ZuppyViewModel(
                 emitMessage("Solicitação LGPD atualizada para $status.")
             }.onFailure { err ->
                 emitMessage(err.message ?: "Erro ao atualizar solicitação.")
+            }
+        }
+    }
+
+    // --- Help Center Support Tickets & Live Chat Actions ---
+
+    fun selectSupportTicket(ticket: SupportTicket?, asAdmin: Boolean) {
+        _activeSupportSession.value = ticket?.let { it to asAdmin }
+        if (ticket != null) {
+            val shouldMark = (asAdmin && ticket.unreadByAdmin) || (!asAdmin && ticket.unreadByUser)
+            if (shouldMark) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    repository.markSupportTicketRead(ticket, asAdmin)
+                }
+            }
+        }
+    }
+
+    fun markSupportTicketReadIfNeeded(ticket: SupportTicket, asAdmin: Boolean) {
+        val shouldMark = (asAdmin && ticket.unreadByAdmin) || (!asAdmin && ticket.unreadByUser)
+        if (!shouldMark) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.markSupportTicketRead(ticket, asAdmin)
+        }
+    }
+
+    fun createSupportTicket(
+        subject: String,
+        category: String,
+        firstMessage: String,
+        onCreated: (SupportTicket) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.createSupportTicket(
+                user = currentProfile,
+                subject = subject,
+                category = category,
+                firstMessage = firstMessage
+            ).onSuccess { ticket ->
+                _activeSupportSession.value = ticket to false
+                emitMessage("Atendimento iniciado! Nossa equipe responderá em breve.")
+                onCreated(ticket)
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Erro ao abrir atendimento.")
+            }
+        }
+    }
+
+    fun sendSupportMessage(ticket: SupportTicket, text: String, asAdmin: Boolean) {
+        if (text.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.sendSupportMessage(
+                ticket = ticket,
+                sender = currentProfile,
+                text = text,
+                asAdmin = asAdmin
+            ).onFailure { err ->
+                emitMessage(err.message ?: "Erro ao enviar mensagem de suporte.")
+            }
+        }
+    }
+
+    fun updateSupportTicketStatus(ticket: SupportTicket, newStatus: String, asAdmin: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val adminName = currentUser.displayName ?: currentProfile.displayName
+            repository.updateSupportTicketStatus(
+                ticket = ticket,
+                newStatus = newStatus,
+                asAdmin = asAdmin,
+                adminName = adminName
+            ).onSuccess {
+                emitMessage("Chamado marcado como ${supportStatusLabel(newStatus)}.")
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Erro ao atualizar status do chamado.")
             }
         }
     }

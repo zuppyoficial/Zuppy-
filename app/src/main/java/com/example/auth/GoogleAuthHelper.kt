@@ -143,3 +143,60 @@ fun signOutUser(
         }
     }
 }
+
+/**
+ * Re-authenticates with Google via Credential Manager so the user can pick a previously
+ * logged-in account (or another Google account) without permanently losing their saved list.
+ * Firebase Auth is only updated after a real, valid Google ID token is obtained.
+ */
+fun switchToGoogleAccount(
+    context: Context,
+    credentialManager: CredentialManager,
+    scope: CoroutineScope,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    onAuthCancelled: () -> Unit
+) {
+    val activity = context.findActivity() ?: run {
+        onAuthError("Não foi possível trocar de conta sem um contexto de tela.")
+        return
+    }
+    val clientId = try {
+        context.getString(R.string.default_web_client_id)
+    } catch (_: Exception) {
+        onAuthError("Configuração do Google Sign-In ausente (default_web_client_id).")
+        return
+    }
+    // Strictly one option per GetCredentialRequest
+    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(signInOption)
+        .build()
+
+    scope.launch {
+        try {
+            try {
+                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+            } catch (e: Exception) {
+                Log.w("Auth", "Could not clear cached credential state before switch: ${e.message}")
+            }
+            val cred = credentialManager.getCredential(activity, request).credential
+            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                onAuthSuccess()
+            } else {
+                onAuthError("Tipo de credencial inesperado.")
+            }
+        } catch (e: GetCredentialCancellationException) {
+            Log.w("Auth", "Account switch cancelled or dismissed: ${e.message}", e)
+            onAuthCancelled()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("Auth", "Account switch failed", e)
+            onAuthError(e.localizedMessage ?: "Falha ao alterar conta Google.")
+        }
+    }
+}
+

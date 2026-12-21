@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -92,7 +93,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
+import com.example.auth.RecentAccountsStore
+import com.example.auth.SavedAccountEntry
 import com.example.auth.signOutUser
+import com.example.auth.switchToGoogleAccount
 import com.example.data.BrandIconStore
 import com.example.data.DefaultLegalDocuments
 import com.example.data.LegalDocument
@@ -101,6 +105,7 @@ import com.example.data.LegalRepository
 import com.example.data.Story
 import com.example.data.UiState
 import com.example.data.ZuppyRepository
+import com.example.ui.components.AccountSwitcherSheet
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
 import com.example.ui.components.ZuppyWordmark
@@ -220,7 +225,9 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
     val chatsState by vm.chatsState.collectAsStateWithLifecycle()
     val selectedProfileUid by vm.selectedProfileUid.collectAsStateWithLifecycle()
     val userSettingsState by vm.userSettingsState.collectAsStateWithLifecycle()
+    val isAdmin by vm.isAdmin.collectAsStateWithLifecycle()
     val pendingAdminInvite by vm.pendingAdminInvite.collectAsStateWithLifecycle()
+    val canSeeAdmin = isAdmin || pendingAdminInvite != null
     val legalDocuments by vm.legalDocumentsState.collectAsStateWithLifecycle()
     val userAcceptancesState by vm.userAcceptancesState.collectAsStateWithLifecycle()
     var previewReacceptanceDoc by remember { mutableStateOf<LegalDocument?>(null) }
@@ -242,12 +249,64 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
     var currentTab by remember { mutableStateOf(ZuppyDest.FEED) }
     var showNotifications by remember { mutableStateOf(false) }
     var showAdmin by remember { mutableStateOf(false) }
+    LaunchedEffect(canSeeAdmin) {
+        if (!canSeeAdmin && showAdmin) showAdmin = false
+    }
     var showVerification by remember { mutableStateOf(false) }
     var showFullMenu by remember { mutableStateOf(false) }
     var showBrandIconSheet by remember { mutableStateOf(false) }
     var showCreateSheet by remember { mutableStateOf(false) }
     var createMode by remember { mutableIntStateOf(0) }
     var viewingStory by remember { mutableStateOf<Story?>(null) }
+    var showAccountSwitcher by remember { mutableStateOf(false) }
+    var isSwitchingAccount by remember { mutableStateOf(false) }
+    var switchAccountError by remember { mutableStateOf<String?>(null) }
+    var savedAccounts by remember(context) { mutableStateOf(RecentAccountsStore.load(context)) }
+
+    LaunchedEffect(
+        user.uid,
+        user.email,
+        myProfile?.displayName,
+        myProfile?.handle,
+        myProfile?.avatarKey,
+        myProfile?.activeBadgeType()
+    ) {
+        val badgeCode = myProfile?.activeBadgeType()?.code ?: "NONE"
+        savedAccounts = RecentAccountsStore.record(
+            context = context,
+            entry = SavedAccountEntry(
+                uid = user.uid,
+                email = user.email.orEmpty(),
+                displayName = myProfile?.displayName?.ifBlank { null }
+                    ?: user.displayName?.ifBlank { null }
+                    ?: "Criador Zuppy",
+                handle = myProfile?.handle.orEmpty(),
+                avatarKey = myProfile?.avatarKey?.ifBlank { "mascot" } ?: "mascot",
+                badgeType = badgeCode
+            )
+        )
+    }
+
+    fun startAccountSwitch() {
+        switchAccountError = null
+        isSwitchingAccount = true
+        switchToGoogleAccount(
+            context = context,
+            credentialManager = credentialManager.value,
+            scope = scope,
+            onAuthSuccess = {
+                isSwitchingAccount = false
+                showAccountSwitcher = false
+            },
+            onAuthError = { msg ->
+                isSwitchingAccount = false
+                switchAccountError = msg
+            },
+            onAuthCancelled = {
+                isSwitchingAccount = false
+            }
+        )
+    }
 
     fun closeOverlays() {
         showNotifications = false
@@ -448,32 +507,60 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                         modifier = Modifier.testTag("drawer_brand_icon_button")
                     )
 
-                    // Admin Panel (always visible!)
-                    NavigationDrawerItem(
-                        label = { Text("Painel Administrativo", fontWeight = FontWeight.SemiBold) },
-                        selected = showAdmin,
-                        icon = {
-                            Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = ZuppyAmber)
-                        },
-                        badge = {
-                            if (pendingAdminInvite != null) {
-                                Badge(containerColor = ZuppyMint) { Text("1") }
-                            }
-                        },
-                        onClick = {
-                            closeOverlays()
-                            showAdmin = true
-                            scope.launch { drawerState.close() }
-                        },
-                        colors = NavigationDrawerItemDefaults.colors(
-                            selectedContainerColor = ZuppyAmber.copy(alpha = 0.2f)
-                        ),
-                        modifier = Modifier.testTag("drawer_admin_button")
-                    )
+                    // Admin Panel (visible only to authorized admin / @weslley)
+                    if (canSeeAdmin) {
+                        NavigationDrawerItem(
+                            label = { Text("Painel Administrativo", fontWeight = FontWeight.SemiBold) },
+                            selected = showAdmin,
+                            icon = {
+                                Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = ZuppyAmber)
+                            },
+                            badge = {
+                                if (pendingAdminInvite != null) {
+                                    Badge(containerColor = ZuppyMint) { Text("1") }
+                                }
+                            },
+                            onClick = {
+                                closeOverlays()
+                                showAdmin = true
+                                scope.launch { drawerState.close() }
+                            },
+                            colors = NavigationDrawerItemDefaults.colors(
+                                selectedContainerColor = ZuppyAmber.copy(alpha = 0.2f)
+                            ),
+                            modifier = Modifier.testTag("drawer_admin_button")
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(8.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Spacer(modifier = Modifier.height(6.dp))
+
+                    NavigationDrawerItem(
+                        label = {
+                            val otherCount = savedAccounts.count { it.uid != user.uid }
+                            Text(
+                                if (otherCount > 0) {
+                                    "${stringResource(R.string.switch_account)} ($otherCount)"
+                                } else {
+                                    stringResource(R.string.switch_account)
+                                }
+                            )
+                        },
+                        selected = false,
+                        icon = {
+                            Icon(
+                                Icons.Rounded.SwitchAccount,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            switchAccountError = null
+                            showAccountSwitcher = true
+                        },
+                        modifier = Modifier.testTag("drawer_switch_account_button")
+                    )
 
                     NavigationDrawerItem(
                         label = { Text(stringResource(R.string.sign_out), color = MaterialTheme.colorScheme.error) },
@@ -528,7 +615,7 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                                     onIconClick = { showBrandIconSheet = true },
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (!showAdmin) {
+                                if (canSeeAdmin && !showAdmin) {
                                     IconButton(
                                         onClick = {
                                             closeOverlays()
@@ -674,6 +761,7 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                         when {
                             showFullMenu -> ZuppyMenuScreen(
                                 viewModel = vm,
+                                savedAccountsCount = savedAccounts.count { it.uid != user.uid },
                                 onClose = { showFullMenu = false },
                                 onOpenNotifications = {
                                     closeOverlays()
@@ -686,16 +774,23 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                                 onOpenVerification = {
                                     closeOverlays()
                                     showVerification = true
+                                },
+                                onSwitchAccount = {
+                                    switchAccountError = null
+                                    showAccountSwitcher = true
                                 }
                             )
                             showVerification -> VerificationStationScreen(
                                 viewModel = vm,
                                 onBack = { showVerification = false }
                             )
-                            showAdmin -> AdminScreen(
+                            showAdmin && canSeeAdmin -> AdminScreen(
                                 viewModel = vm,
                                 onBack = { showAdmin = false },
-                                onSwitchAccount = { signOutUser(credentialManager.value, scope) },
+                                onSwitchAccount = {
+                                    switchAccountError = null
+                                    showAccountSwitcher = true
+                                },
                                 onOpenUserProfile = { uid ->
                                     showAdmin = false
                                     vm.selectProfile(uid)
@@ -706,6 +801,20 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                                 onOpenProfile = { uid ->
                                     showNotifications = false
                                     vm.selectProfile(uid)
+                                },
+                                onOpenMessageNotification = { notif ->
+                                    showNotifications = false
+                                    if (notif.actorHandle == "suportezuppy" || notif.message.startsWith("Suporte Zuppy:")) {
+                                        if (notif.targetId.isNotBlank()) {
+                                            vm.openSupportTicketFromNotification(notif.targetId)
+                                        }
+                                        showFullMenu = true
+                                    } else {
+                                        currentTab = ZuppyDest.MESSAGES
+                                        if (notif.targetId.isNotBlank()) {
+                                            vm.openChatById(notif.targetId)
+                                        }
+                                    }
                                 }
                             )
                             selectedProfileUid != null -> ProfileScreen(
@@ -738,6 +847,10 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                                         createMode = 1
                                         showCreateSheet = true
                                     },
+                                    onOpenCreateMode = { mode ->
+                                        createMode = mode
+                                        showCreateSheet = true
+                                    },
                                     onOpenStory = { viewingStory = it },
                                     onOpenProfile = { uid -> vm.selectProfile(uid) }
                                 )
@@ -762,6 +875,10 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                                     onOpenMenu = {
                                         closeOverlays()
                                         showFullMenu = true
+                                    },
+                                    onSwitchAccount = {
+                                        switchAccountError = null
+                                        showAccountSwitcher = true
                                     },
                                     onOpenStory = { viewingStory = it },
                                     onOpenMessages = { currentTab = ZuppyDest.MESSAGES },
@@ -797,6 +914,30 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
             story = story,
             viewModel = vm,
             onDismiss = { viewingStory = null }
+        )
+    }
+
+    if (showAccountSwitcher) {
+        AccountSwitcherSheet(
+            currentUid = user.uid,
+            accounts = savedAccounts,
+            isSwitching = isSwitchingAccount,
+            errorMessage = switchAccountError,
+            onDismiss = {
+                if (!isSwitchingAccount) {
+                    showAccountSwitcher = false
+                    switchAccountError = null
+                }
+            },
+            onSelectAccount = { startAccountSwitch() },
+            onRemoveAccount = { entry ->
+                savedAccounts = RecentAccountsStore.remove(context, entry.uid, entry.email)
+            },
+            onAddAnotherAccount = { startAccountSwitch() },
+            onSignOut = {
+                showAccountSwitcher = false
+                signOutUser(credentialManager.value, scope)
+            }
         )
     }
 

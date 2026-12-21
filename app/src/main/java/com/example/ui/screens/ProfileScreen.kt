@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -111,6 +112,7 @@ fun ProfileScreen(
     onOpenAdmin: () -> Unit,
     onOpenVerification: () -> Unit,
     onOpenMenu: () -> Unit = {},
+    onSwitchAccount: () -> Unit = {},
     onOpenStory: (Story) -> Unit,
     onOpenMessages: () -> Unit,
     onOpenProfile: (String) -> Unit = {}
@@ -124,9 +126,14 @@ fun ProfileScreen(
     val storiesState by viewModel.storiesState.collectAsStateWithLifecycle()
     val followsState by viewModel.followsState.collectAsStateWithLifecycle()
     val privateInfoState by viewModel.privateInfoState.collectAsStateWithLifecycle()
+    val userSettingsState by viewModel.userSettingsState.collectAsStateWithLifecycle()
+    val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val pendingAdminInvite by viewModel.pendingAdminInvite.collectAsStateWithLifecycle()
+    val canSeeAdmin = isAdmin || pendingAdminInvite != null
 
     val uid = targetUid ?: viewModel.currentUserId
     val isOwnProfile = uid == viewModel.currentUserId
+    val showOthersOnline = (userSettingsState as? UiState.Success)?.data?.viewOthersOnlineStatus ?: true
     val users = (usersState as? UiState.Success)?.data.orEmpty()
     val profile = users.firstOrNull { it.uid.ifBlank { it.id } == uid } ?: viewModel.currentProfile
     val posts = (postsState as? UiState.Success)?.data.orEmpty()
@@ -134,7 +141,9 @@ fun ProfileScreen(
     val follows = (followsState as? UiState.Success)?.data.orEmpty()
     val privateInfo = (privateInfoState as? UiState.Success)?.data
 
-    val userPosts = posts.filter { it.authorId == uid }
+    val userPosts = posts
+        .filter { it.authorId == uid }
+        .sortedWith(compareByDescending<com.example.data.Post> { it.pinned }.thenByDescending { it.createdAt?.seconds ?: 0L })
     val savedPosts = posts.filter { it.id in privateInfo?.savedPostIds.orEmpty() }
     val highlights = stories.filter { it.authorId == uid && it.permanentHighlight }
     val isFollowing = follows.any { it.followerId == viewModel.currentUserId && it.targetId == uid }
@@ -199,14 +208,16 @@ fun ProfileScreen(
                                 .padding(8.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            IconButton(
-                                onClick = onOpenAdmin,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(ZuppyAmber.copy(alpha = 0.9f))
-                                    .testTag("profile_admin_button")
-                            ) {
-                                Icon(Icons.Rounded.AdminPanelSettings, stringResource(R.string.cd_admin), tint = Color.Black)
+                            if (canSeeAdmin) {
+                                IconButton(
+                                    onClick = onOpenAdmin,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(ZuppyAmber.copy(alpha = 0.9f))
+                                        .testTag("profile_admin_button")
+                                ) {
+                                    Icon(Icons.Rounded.AdminPanelSettings, stringResource(R.string.cd_admin), tint = Color.Black)
+                                }
                             }
                             IconButton(
                                 onClick = { showSafetySheet = true },
@@ -215,6 +226,15 @@ fun ProfileScreen(
                                     .background(Color.Black.copy(alpha = 0.45f))
                             ) {
                                 Icon(Icons.Rounded.Shield, stringResource(R.string.security_title), tint = Color.White)
+                            }
+                            IconButton(
+                                onClick = onSwitchAccount,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.45f))
+                                    .testTag("profile_switch_account_button")
+                            ) {
+                                Icon(Icons.Rounded.SwitchAccount, stringResource(R.string.cd_switch_account), tint = Color.White)
                             }
                             IconButton(
                                 onClick = { signOutUser(credentialManager.value, scope) },
@@ -249,7 +269,7 @@ fun ProfileScreen(
                         displayName = profile.displayName,
                         size = 86.dp,
                         showStoryRing = highlights.isNotEmpty(),
-                        online = profile.online
+                        online = if (isOwnProfile) profile.online else (showOthersOnline && profile.online)
                     )
                 }
 
@@ -293,11 +313,33 @@ fun ProfileScreen(
                             onClick = { showBadgeMeaning = true }
                         )
                     }
-                    Text(
-                        text = "@${profile.handle}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = ZuppyMint
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = if (isOwnProfile) {
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSwitchAccount() }
+                                .padding(vertical = 2.dp, horizontal = 2.dp)
+                                .testTag("profile_handle_switch_account")
+                        } else {
+                            Modifier
+                        }
+                    ) {
+                        Text(
+                            text = "@${profile.handle}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ZuppyMint
+                        )
+                        if (isOwnProfile) {
+                            Icon(
+                                imageVector = Icons.Rounded.SwitchAccount,
+                                contentDescription = stringResource(R.string.cd_switch_account),
+                                tint = ZuppyMint,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                     if (profile.bio.isNotBlank()) {
                         Text(
                             text = profile.bio,
@@ -347,14 +389,16 @@ fun ProfileScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Editar perfil")
                                 }
-                                OutlinedButton(
-                                    onClick = onOpenAdmin,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.testTag("profile_admin_action_button")
-                                ) {
-                                    Icon(Icons.Rounded.AdminPanelSettings, null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Admin")
+                                if (canSeeAdmin) {
+                                    OutlinedButton(
+                                        onClick = onOpenAdmin,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.testTag("profile_admin_action_button")
+                                    ) {
+                                        Icon(Icons.Rounded.AdminPanelSettings, null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Admin")
+                                    }
                                 }
                             }
                             OutlinedButton(
@@ -479,9 +523,9 @@ fun ProfileScreen(
         }
 
         val gridItems = when {
-            activeTab == 0 -> userPosts.map { it.mediaKeys.firstOrNull().orEmpty() to it.caption }
-            isOwnProfile && activeTab == 1 -> savedPosts.map { it.mediaKeys.firstOrNull().orEmpty() to it.caption }
-            else -> highlights.map { it.mediaKey to it.highlightTitle }
+            activeTab == 0 -> userPosts.map { Triple(it.mediaKeys.firstOrNull().orEmpty(), it.caption, it) }
+            isOwnProfile && activeTab == 1 -> savedPosts.map { Triple(it.mediaKeys.firstOrNull().orEmpty(), it.caption, it) }
+            else -> highlights.map { Triple(it.mediaKey, it.highlightTitle, null) }
         }
 
         if (gridItems.isEmpty()) {
@@ -501,15 +545,38 @@ fun ProfileScreen(
                         .padding(horizontal = 12.dp, vertical = 3.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    row.forEach { (mediaKey, desc) ->
-                        ZuppyMediaImage(
-                            mediaKey = mediaKey,
-                            contentDescription = desc,
+                    row.forEach { (mediaKey, desc, postOpt) ->
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .aspectRatio(1f)
                                 .clip(RoundedCornerShape(12.dp))
-                        )
+                                .clickable(enabled = isOwnProfile && activeTab == 0 && postOpt != null) {
+                                    if (postOpt != null) viewModel.togglePostPinned(postOpt)
+                                }
+                        ) {
+                            ZuppyMediaImage(
+                                mediaKey = mediaKey,
+                                contentDescription = desc,
+                                modifier = Modifier.matchParentSize()
+                            )
+                            if (postOpt?.pinned == true) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Fixado",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ZuppyAmber,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                     repeat(3 - row.size) {
                         Spacer(modifier = Modifier.weight(1f))

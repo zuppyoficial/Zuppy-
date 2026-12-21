@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -254,6 +255,7 @@ fun AccountEditScreen(
     var handle by remember(profile.uid, profile.handle) { mutableStateOf(profile.handle) }
     var bio by remember(profile.uid, profile.bio) { mutableStateOf(profile.bio) }
     var confirmDeactivate by remember { mutableStateOf(false) }
+    var showPasswordInfo by remember { mutableStateOf(false) }
 
     MenuTopBar(title = "Sua conta", onBack = onBack)
     LazyColumn(
@@ -284,12 +286,14 @@ fun AccountEditScreen(
                     onNavigate(ZuppyMenuRoute.PERSONAL_INFO)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                MenuNavRow(Icons.Rounded.Key, "Alterar senha", "Gerenciada com segurança pela sua Conta Google", ZuppyViolet) {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://myaccount.google.com/security")))
-                    }
-                    viewModel.addVisitedLink("https://myaccount.google.com/security")
-                }
+                MenuNavRow(
+                    icon = Icons.Rounded.Key,
+                    title = "Alterar senha",
+                    subtitle = "Gerenciada pela sua Conta Google (não há senha no Zuppy)",
+                    accent = ZuppyViolet,
+                    tag = "settings_change_password_row",
+                    onClick = { showPasswordInfo = true }
+                )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 MenuNavRow(Icons.Rounded.AccountCircle, "Central de contas", "Gerenciar conta vinculada", ZuppyAmber) {
                     onNavigate(ZuppyMenuRoute.ACCOUNTS_CENTER)
@@ -304,6 +308,32 @@ fun AccountEditScreen(
                 )
             }
         }
+    }
+
+    if (showPasswordInfo) {
+        AlertDialog(
+            onDismissRequest = { showPasswordInfo = false },
+            title = { Text("Senha gerenciada pelo Google") },
+            text = {
+                Text(
+                    "O Zuppy usa apenas login com sua Conta Google e não cria nem armazena uma senha própria. Para trocar sua senha ou ajustar a segurança da conta, você pode abrir a página oficial do Google no navegador."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showPasswordInfo = false
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://myaccount.google.com/security")))
+                        }
+                        viewModel.addVisitedLink("https://myaccount.google.com/security")
+                    }
+                ) { Text("Abrir segurança Google") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasswordInfo = false }) { Text("Fechar") }
+            }
+        )
     }
 
     if (confirmDeactivate) {
@@ -413,6 +443,31 @@ fun PrivacyControlsScreen(
                     accent = ZuppyMint,
                     onCheckedChange = { v ->
                         viewModel.updateSettings("Controle de seguidores atualizado.") { it.copy(followerApprovalRequired = v) }
+                    }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                MenuSwitchRow(
+                    icon = if (settings.showOnlineStatus) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                    title = "Mostrar quando estou online",
+                    subtitle = "Outras pessoas veem o indicador verde quando você está ativo",
+                    checked = settings.showOnlineStatus,
+                    accent = ZuppyMint,
+                    tag = "privacy_show_online_switch",
+                    onCheckedChange = { v -> viewModel.updateShowOnlineStatus(v) }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                MenuSwitchRow(
+                    icon = Icons.Rounded.Person,
+                    title = "Ver status online de outras pessoas",
+                    subtitle = "Exibe quando usuários estão online em perfis, Explorar e conversas",
+                    checked = settings.viewOthersOnlineStatus,
+                    accent = ZuppyViolet,
+                    tag = "privacy_view_others_online_switch",
+                    onCheckedChange = { v ->
+                        viewModel.updateSettings(
+                            if (v) "Status online de outras pessoas ativado."
+                            else "Status online de outras pessoas ocultado."
+                        ) { it.copy(viewOthersOnlineStatus = v) }
                     }
                 )
             }

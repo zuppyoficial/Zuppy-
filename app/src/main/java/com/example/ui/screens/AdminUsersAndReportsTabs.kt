@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.AdminAnalytics
 import com.example.data.AdminRole
 import com.example.data.SafetyReport
+import com.example.data.SupportTicket
 import com.example.data.UserProfile
 import com.example.data.formatFullDateTime
 import com.example.data.formatRelativeTime
@@ -69,6 +70,7 @@ internal fun LazyListScope.adminUsersManagementTab(
     users: List<UserProfile>,
     userEmails: Map<String, String>,
     admins: List<AdminRole>,
+    openReportsByUser: Map<String, Int> = emptyMap(),
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     selectedFilter: String,
@@ -84,22 +86,27 @@ internal fun LazyListScope.adminUsersManagementTab(
 ) {
     val adminByUid = admins.associateBy { it.uid }
     val cleanQuery = searchQuery.trim().lowercase(Locale.ROOT)
-    val filtered = users.filter { user ->
-        val uid = user.uid.ifBlank { user.id }
-        val email = userEmails[uid].orEmpty().lowercase(Locale.ROOT)
-        val matchesQuery = cleanQuery.isEmpty() ||
-            user.displayName.lowercase(Locale.ROOT).contains(cleanQuery) ||
-            user.handle.lowercase(Locale.ROOT).contains(cleanQuery) ||
-            email.contains(cleanQuery)
-        val matchesFilter = when (selectedFilter) {
-            "ACTIVE" -> !user.suspended && !user.banned
-            "VERIFIED" -> user.activeBadgeType() != null
-            "SUSPENDED" -> user.suspended && !user.banned
-            "BANNED" -> user.banned
-            else -> true
+    val usersWithOpenReportsCount = users.count { (openReportsByUser[it.uid.ifBlank { it.id }] ?: 0) > 0 }
+    val filtered = users
+        .filter { user ->
+            val uid = user.uid.ifBlank { user.id }
+            val email = userEmails[uid].orEmpty().lowercase(Locale.ROOT)
+            val openCount = openReportsByUser[uid] ?: 0
+            val matchesQuery = cleanQuery.isEmpty() ||
+                user.displayName.lowercase(Locale.ROOT).contains(cleanQuery) ||
+                user.handle.lowercase(Locale.ROOT).contains(cleanQuery) ||
+                email.contains(cleanQuery)
+            val matchesFilter = when (selectedFilter) {
+                "REPORTED" -> openCount > 0
+                "ACTIVE" -> !user.suspended && !user.banned
+                "VERIFIED" -> user.activeBadgeType() != null
+                "SUSPENDED" -> user.suspended && !user.banned
+                "BANNED" -> user.banned
+                else -> true
+            }
+            matchesQuery && matchesFilter
         }
-        matchesQuery && matchesFilter
-    }
+        .sortedByDescending { openReportsByUser[it.uid.ifBlank { it.id }] ?: 0 }
 
     item {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -136,6 +143,7 @@ internal fun LazyListScope.adminUsersManagementTab(
             ) {
                 listOf(
                     "ALL" to "Todos (${users.size})",
+                    "REPORTED" to "Com denúncias ($usersWithOpenReportsCount)",
                     "ACTIVE" to "Ativos (${users.count { !it.suspended && !it.banned }})",
                     "VERIFIED" to "Verificados (${users.count { it.activeBadgeType() != null }})",
                     "SUSPENDED" to "Suspensos (${users.count { it.suspended && !it.banned }})",
@@ -175,6 +183,7 @@ internal fun LazyListScope.adminUsersManagementTab(
             val userBadge = user.activeBadgeType()
             val email = userEmails[uid].orEmpty()
             val adminRole = adminByUid[uid]
+            val openReportCount = openReportsByUser[uid] ?: 0
             val statusLabel = when {
                 user.banned -> "BANIDA"
                 user.suspended -> "SUSPENSA"
@@ -215,6 +224,13 @@ internal fun LazyListScope.adminUsersManagementTab(
                                 )
                                 if (userBadge != null) VerifiedBadge(badgeType = userBadge, size = 15.dp)
                                 ZuppyPillBadge(statusLabel, statusColor.copy(alpha = 0.14f), statusColor)
+                                if (openReportCount > 0) {
+                                    ZuppyPillBadge(
+                                        label = "$openReportCount denúncia(s) aberta(s)",
+                                        containerColor = AdminStatusDanger.copy(alpha = 0.16f),
+                                        contentColor = AdminStatusDanger
+                                    )
+                                }
                             }
                             Text(
                                 text = "@${user.handle} · Cadastro: ${formatShortDate(user.createdAt)}",
@@ -269,7 +285,12 @@ internal fun LazyListScope.adminUsersManagementTab(
                         }
                         if (canSeals) {
                             OutlinedButton(onClick = { onManageBadge(user) }) {
-                                Icon(Icons.Rounded.Verified, null, modifier = Modifier.size(15.dp))
+                                Icon(
+                                    Icons.Rounded.Verified,
+                                    null,
+                                    modifier = Modifier.size(15.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(if (userBadge != null) "Gerir selo" else "Dar selo")
                             }
@@ -310,13 +331,15 @@ internal fun LazyListScope.adminUsersManagementTab(
 @OptIn(ExperimentalLayoutApi::class)
 internal fun LazyListScope.adminReportsCenterTab(
     reports: List<SafetyReport>,
+    supportTickets: List<SupportTicket> = emptyList(),
     statusFilter: String,
     onSelectStatus: (String) -> Unit,
     typeFilter: String,
     onSelectType: (String) -> Unit,
     priorityFilter: String,
     onSelectPriority: (String) -> Unit,
-    onOpenDecision: (SafetyReport) -> Unit
+    onOpenDecision: (SafetyReport) -> Unit,
+    onOpenSupportTicket: (SupportTicket) -> Unit = {}
 ) {
     val filtered = reports
         .filter { rep ->
@@ -366,7 +389,16 @@ internal fun LazyListScope.adminReportsCenterTab(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                listOf("ALL" to "Todos tipos", "USER" to "Usuários", "POST" to "Posts", "COMMENT" to "Comentários", "REEL" to "Reels", "STORY" to "Stories")
+                listOf(
+                    "ALL" to "Todos tipos",
+                    "USER" to "Usuários",
+                    "CHAT" to "Conversas",
+                    "MESSAGE" to "Mensagens",
+                    "POST" to "Posts",
+                    "COMMENT" to "Comentários",
+                    "REEL" to "Reels",
+                    "STORY" to "Stories"
+                )
                     .forEach { (key, label) ->
                         FilterChip(selected = typeFilter == key, onClick = { onSelectType(key) }, label = { Text(label) })
                     }
@@ -429,7 +461,7 @@ internal fun LazyListScope.adminReportsCenterTab(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(Icons.Rounded.Flag, null, tint = priorityColor, modifier = Modifier.size(18.dp))
-                            Text(report.targetType, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(reportTargetTypeLabel(report.targetType), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             ZuppyPillBadge(
                                 label = "Prior. ${AdminAnalytics.reportPriorityLabel(priority)}",
                                 containerColor = priorityColor.copy(alpha = 0.14f),
@@ -455,11 +487,29 @@ internal fun LazyListScope.adminReportsCenterTab(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val linkedTicket = remember(supportTickets, report.id, report.reporterId, report.targetId) {
+                        supportTickets.firstOrNull { ticket ->
+                            ticket.userId == report.reporterId && (
+                                ticket.category == "DENUNCIA" ||
+                                    ticket.lastMessageText.contains(report.targetId.substringBefore("__"))
+                                )
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Button(onClick = { onOpenDecision(report) }) {
                             Icon(Icons.Rounded.Gavel, null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(if (AdminAnalytics.isReportPending(report.status)) "Analisar e Decidir" else "Revisar Decisão")
+                        }
+                        linkedTicket?.let { ticket ->
+                            OutlinedButton(
+                                onClick = { onOpenSupportTicket(ticket) }
+                            ) {
+                                Text("Abrir chamado")
+                            }
                         }
                     }
                 }
@@ -587,17 +637,18 @@ internal fun AdminReportDecisionDialog(
     report: SafetyReport,
     canHidePost: Boolean,
     onDismiss: () -> Unit,
-    onSubmit: (status: String, priority: String, note: String, hideTargetPost: Boolean) -> Unit
+    onSubmit: (status: String, priority: String, note: String, hideTargetPost: Boolean, hideTargetMessage: Boolean) -> Unit
 ) {
     var selectedStatus by remember(report.id) { mutableStateOf(if (report.status == "OPEN") "APPROVED" else report.status) }
     var selectedPriority by remember(report.id) { mutableStateOf(AdminAnalytics.effectivePriority(report)) }
     var note by remember(report.id) { mutableStateOf(report.resolutionNote) }
     var hidePost by remember(report.id) { mutableStateOf(report.targetType == "POST" && canHidePost) }
+    var hideMessage by remember(report.id) { mutableStateOf(report.targetType == "MESSAGE") }
     var error by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Decidir Denúncia (${report.targetType})") },
+        title = { Text("Decidir Denúncia (${reportTargetTypeLabel(report.targetType)})") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -635,6 +686,12 @@ internal fun AdminReportDecisionDialog(
                         Text("Ocultar publicação denunciada automaticamente", style = MaterialTheme.typography.bodySmall)
                     }
                 }
+                if (report.targetType == "MESSAGE" && selectedStatus in setOf("APPROVED", "RESOLVED")) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = hideMessage, onCheckedChange = { hideMessage = it })
+                        Text("Ocultar/remover mensagem denunciada na conversa", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 OutlinedTextField(
                     value = note,
                     onValueChange = {
@@ -657,7 +714,14 @@ internal fun AdminReportDecisionDialog(
                         error = "Registre uma breve justificativa (mín. 3 caracteres)."
                         return@Button
                     }
-                    onSubmit(selectedStatus, selectedPriority, note.trim(), hidePost && selectedStatus in setOf("APPROVED", "RESOLVED"))
+                    val approved = selectedStatus in setOf("APPROVED", "RESOLVED")
+                    onSubmit(
+                        selectedStatus,
+                        selectedPriority,
+                        note.trim(),
+                        hidePost && approved,
+                        hideMessage && approved
+                    )
                 }
             ) { Text("Salvar Decisão") }
         },
@@ -666,3 +730,15 @@ internal fun AdminReportDecisionDialog(
         }
     )
 }
+
+private fun reportTargetTypeLabel(targetType: String): String = when (targetType) {
+    "USER" -> "Usuário"
+    "CHAT" -> "Conversa"
+    "MESSAGE" -> "Mensagem"
+    "POST" -> "Publicação"
+    "COMMENT" -> "Comentário"
+    "REEL" -> "Reel"
+    "STORY" -> "Story"
+    else -> targetType
+}
+

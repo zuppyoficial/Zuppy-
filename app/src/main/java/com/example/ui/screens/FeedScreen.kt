@@ -37,14 +37,21 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Drafts
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Poll
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,14 +80,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.OfficialAnnouncement
+import com.example.data.PollVote
 import com.example.data.Post
 import com.example.data.Story
 import com.example.data.UiState
@@ -106,10 +121,12 @@ import kotlinx.coroutines.delay
 fun FeedScreen(
     viewModel: ZuppyViewModel,
     onOpenCreateStory: () -> Unit,
+    onOpenCreateMode: (Int) -> Unit = { onOpenCreateStory() },
     onOpenStory: (Story) -> Unit,
     onOpenProfile: (String) -> Unit
 ) {
     val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
+    val announcementsState by viewModel.announcementsState.collectAsStateWithLifecycle()
     val storiesState by viewModel.storiesState.collectAsStateWithLifecycle()
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
     val privateInfoState by viewModel.privateInfoState.collectAsStateWithLifecycle()
@@ -121,6 +138,11 @@ fun FeedScreen(
     val savedIds = (privateInfoState as? UiState.Success)?.data?.savedPostIds.orEmpty()
     val stories = (storiesState as? UiState.Success)?.data.orEmpty()
         .filter { it.authorId !in blockedIds }
+    val activeAnnouncements = (announcementsState as? UiState.Success)?.data.orEmpty()
+        .filter { it.active }
+
+    var dismissedAnnouncementIds by remember { mutableStateOf(setOf<String>()) }
+    val topAnnouncement = activeAnnouncements.firstOrNull { it.id !in dismissedAnnouncementIds }
 
     var commentingPost by remember { mutableStateOf<Post?>(null) }
     var editingPost by remember { mutableStateOf<Post?>(null) }
@@ -131,6 +153,55 @@ fun FeedScreen(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 100.dp)
     ) {
+        if (topAnnouncement != null) {
+            item(key = "announcement_${topAnnouncement.id}") {
+                val accent = when (topAnnouncement.severity) {
+                    "ALERT" -> ZuppyCoral
+                    "UPDATE" -> ZuppyMint
+                    else -> ZuppyViolet
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = accent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("official_announcement_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Campaign,
+                            contentDescription = "Aviso oficial",
+                            tint = accent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = topAnnouncement.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = topAnnouncement.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = { dismissedAnnouncementIds = dismissedAnnouncementIds + topAnnouncement.id }
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dispensar aviso")
+                        }
+                    }
+                }
+            }
+        }
+
         // Stories Tray
         item(key = "stories_tray") {
             StoriesTray(
@@ -140,6 +211,40 @@ fun FeedScreen(
                 onCreateStory = onOpenCreateStory,
                 onOpenStory = onOpenStory
             )
+        }
+
+        // Clean quick-action shortcuts
+        item(key = "quick_shortcuts") {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val shortcuts = listOf(
+                    Triple(0, "Novo post", Icons.Rounded.Add),
+                    Triple(3, "Enquete", Icons.Rounded.Poll),
+                    Triple(1, "Story", Icons.Rounded.AutoAwesome),
+                    Triple(4, "Rascunhos", Icons.Rounded.Drafts)
+                )
+                items(shortcuts, key = { it.first }) { (mode, label, icon) ->
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .clickable { onOpenCreateMode(mode) }
+                            .testTag("feed_shortcut_$mode")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(icon, contentDescription = null, tint = ZuppyCoral, modifier = Modifier.size(16.dp))
+                            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
         }
 
         when (val state = postsState) {
@@ -192,12 +297,20 @@ fun FeedScreen(
                         LaunchedEffect(post.id) {
                             viewModel.checkPostLiked(post.id)
                         }
+                        val pollVotes by remember(post.id, post.pollQuestion) {
+                            if (post.hasPoll()) viewModel.observePollVotes(post.id)
+                            else kotlinx.coroutines.flow.flowOf(emptyList())
+                        }.collectAsStateWithLifecycle(initialValue = emptyList())
                         PostCard(
                             post = post,
                             isOwnPost = post.authorId == viewModel.currentUserId,
                             badgeType = author?.activeBadgeType(),
                             isLiked = post.id in likedPostIds,
                             isSaved = post.id in savedIds,
+                            myUid = viewModel.currentUserId,
+                            pollVotes = pollVotes,
+                            onVotePoll = { idx -> viewModel.voteOnPoll(post.id, idx) },
+                            onTogglePin = { viewModel.togglePostPinned(post) },
                             onLike = { viewModel.toggleLikePost(post) },
                             onComment = { commentingPost = post },
                             onShare = { viewModel.sharePost(post) },
@@ -219,9 +332,16 @@ fun FeedScreen(
         CommentsSheet(
             title = "Comentários (${post.commentsCount})",
             commentsFlow = remember(post.id) { viewModel.observePostComments(post.id) },
+            currentUid = viewModel.currentUser.uid,
             verifiedBadgeMap = verifiedBadgeMap,
             onDismiss = { commentingPost = null },
-            onSend = { text -> viewModel.addPostComment(post, text) }
+            onSend = { text -> viewModel.addPostComment(post, text) },
+            onReportComment = { comment, reason ->
+                val snippet = comment.text.trim().take(80)
+                val formatted = "[Comentário de @${comment.authorHandle}] $reason" +
+                    if (snippet.isNotBlank()) " · \"$snippet\"" else ""
+                viewModel.submitReport("COMMENT", comment.id, formatted.take(300))
+            }
         )
     }
 
@@ -378,6 +498,10 @@ fun PostCard(
     badgeType: VerificationBadgeType? = null,
     isLiked: Boolean,
     isSaved: Boolean,
+    myUid: String = "",
+    pollVotes: List<PollVote> = emptyList(),
+    onVotePoll: (Int) -> Unit = {},
+    onTogglePin: () -> Unit = {},
     onLike: () -> Unit,
     onComment: () -> Unit,
     onShare: () -> Unit,
@@ -445,6 +569,18 @@ fun PostCard(
                                     onClick = onInspectBadge?.let { cb -> { cb(badgeType) } }
                                 )
                             }
+                            if (post.pinned) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = "Fixado",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -487,6 +623,14 @@ fun PostCard(
                         onDismissRequest = { menuExpanded = false }
                     ) {
                         if (isOwnPost) {
+                            DropdownMenuItem(
+                                text = { Text(if (post.pinned) "Desafixar do perfil" else "Fixar no topo do perfil") },
+                                leadingIcon = { Icon(Icons.Rounded.PushPin, null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onTogglePin()
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Editar publicação") },
                                 leadingIcon = { Icon(Icons.Rounded.Edit, null) },
@@ -687,6 +831,94 @@ fun PostCard(
                 )
             }
 
+            if (post.hasPoll()) {
+                val totalVotes = pollVotes.size
+                val myVoteIndex = pollVotes.firstOrNull { it.userId == myUid }?.optionIndex?.toInt()
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Poll, contentDescription = null, tint = ZuppyCoral, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = post.pollQuestion,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        post.pollOptions.forEachIndexed { idx, opt ->
+                            val count = pollVotes.count { it.optionIndex.toInt() == idx }
+                            val ratio = if (totalVotes > 0) count.toFloat() / totalVotes.toFloat() else 0f
+                            val pct = (ratio * 100).toInt()
+                            val selected = myVoteIndex == idx
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) ZuppyCoral.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) ZuppyCoral else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onVotePoll(idx) }
+                                    .testTag("poll_vote_${post.id}_$idx")
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = opt,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (totalVotes > 0) {
+                                            Text(
+                                                text = "$pct%",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (selected) ZuppyCoral else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    if (totalVotes > 0) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        LinearProgressIndicator(
+                                            progress = { ratio },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(5.dp)
+                                                .clip(CircleShape),
+                                            color = if (selected) ZuppyCoral else ZuppyMint,
+                                            trackColor = MaterialTheme.colorScheme.surfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (totalVotes == 0) "Toque em uma opção para votar" else "$totalVotes voto(s) no total",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -716,12 +948,16 @@ fun PostCard(
 fun CommentsSheet(
     title: String,
     commentsFlow: kotlinx.coroutines.flow.Flow<List<com.example.data.Comment>>,
+    currentUid: String = "",
     verifiedBadgeMap: Map<String, VerificationBadgeType> = emptyMap(),
     onDismiss: () -> Unit,
-    onSend: (String) -> Unit
+    onSend: (String) -> Unit,
+    onReportComment: ((com.example.data.Comment, String) -> Unit)? = null
 ) {
     val comments by commentsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     var draft by remember { mutableStateOf("") }
+    var replyingTo by remember { mutableStateOf<com.example.data.Comment?>(null) }
+    var reportingComment by remember { mutableStateOf<com.example.data.Comment?>(null) }
     var inspectingBadge by remember { mutableStateOf<Pair<VerificationBadgeType, String>?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -730,6 +966,17 @@ fun CommentsSheet(
             badgeType = badge,
             ownerName = ownerName,
             onDismiss = { inspectingBadge = null }
+        )
+    }
+
+    reportingComment?.let { comment ->
+        ReportDialog(
+            targetLabel = "comentário de @${comment.authorHandle.ifBlank { comment.authorName }}",
+            onDismiss = { reportingComment = null },
+            onSubmit = { reason ->
+                onReportComment?.invoke(comment, reason)
+                reportingComment = null
+            }
         )
     }
 
@@ -753,8 +1000,8 @@ fun CommentsSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(280.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .height(300.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (comments.isEmpty()) {
                     item {
@@ -767,42 +1014,163 @@ fun CommentsSheet(
                     }
                 } else {
                     items(comments, key = { it.id }) { c ->
+                        val handleLabel = c.authorHandle.ifBlank { c.authorName }
+                        val badge = verifiedBadgeMap[c.authorId]
+                        val inlineContentMap = remember(badge, c.authorName) {
+                            if (badge != null) {
+                                mapOf(
+                                    "badge" to InlineTextContent(
+                                        Placeholder(
+                                            width = 14.sp,
+                                            height = 14.sp,
+                                            placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                                        )
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.clickable {
+                                                inspectingBadge = badge to c.authorName
+                                            },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            VerifiedBadge(badgeType = badge, size = 12.dp)
+                                        }
+                                    }
+                                )
+                            } else {
+                                emptyMap()
+                            }
+                        }
+
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.Top
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             ZuppyAvatar(
                                 avatarKey = c.authorAvatarKey,
                                 displayName = c.authorName,
-                                size = 34.dp
+                                size = 30.dp
                             )
                             Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = buildAnnotatedString {
+                                        withStyle(
+                                            SpanStyle(
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        ) {
+                                            append(handleLabel)
+                                        }
+                                        if (badge != null) {
+                                            append(" ")
+                                            appendInlineContent("badge", "[verificado]")
+                                        }
+                                        append(" ")
+                                        withStyle(
+                                            SpanStyle(
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Normal,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        ) {
+                                            append(c.text)
+                                        }
+                                    },
+                                    inlineContent = inlineContentMap,
+                                    lineHeight = 18.sp
+                                )
+
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.padding(top = 2.dp)
                                 ) {
-                                    Text(c.authorName, style = MaterialTheme.typography.titleSmall)
-                                    verifiedBadgeMap[c.authorId]?.let { badge ->
-                                        VerifiedBadge(
-                                            badgeType = badge,
-                                            size = 14.dp,
-                                            onClick = { inspectingBadge = badge to c.authorName }
-                                        )
-                                    }
                                     Text(
-                                        formatRelativeTime(c.createdAt),
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = formatRelativeTime(c.createdAt),
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    Text(
+                                        text = "Responder",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clickable {
+                                                replyingTo = c
+                                                val prefix = "@$handleLabel "
+                                                if (!draft.startsWith(prefix, ignoreCase = true)) {
+                                                    draft = prefix + draft.trimStart()
+                                                }
+                                            }
+                                            .testTag("comment_reply_button")
+                                    )
+                                    if (onReportComment != null && (currentUid.isBlank() || c.authorId != currentUid)) {
+                                        Text(
+                                            text = "Denunciar",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.9f),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clickable { reportingComment = c }
+                                                .testTag("comment_report_button")
+                                        )
+                                    }
                                 }
-                                Text(c.text, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            replyingTo?.let { target ->
+                val targetHandle = target.authorHandle.ifBlank { target.authorName }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Respondendo a @$targetHandle",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                val prefix = "@$targetHandle "
+                                if (draft.startsWith(prefix, ignoreCase = true)) {
+                                    draft = draft.removePrefix(prefix)
+                                }
+                                replyingTo = null
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Cancelar resposta",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -810,21 +1178,31 @@ fun CommentsSheet(
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
-                    placeholder = { Text("Escreva um comentário...") },
+                    placeholder = {
+                        Text(
+                            replyingTo?.let {
+                                "Responder a @${it.authorHandle.ifBlank { it.authorName }}..."
+                            } ?: "Escreva um comentário..."
+                        )
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("comment_input")
                 )
                 IconButton(
                     onClick = {
                         if (draft.isNotBlank()) {
                             onSend(draft)
                             draft = ""
+                            replyingTo = null
                         }
                     },
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(ZuppyBrandBrush)
+                        .testTag("comment_send_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Send,

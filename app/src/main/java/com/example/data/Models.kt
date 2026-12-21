@@ -82,7 +82,35 @@ data class Post(
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
     val hidden: Boolean = false,
+    val pinned: Boolean = false,
+    val pollQuestion: String = "",
+    val pollOptions: List<String> = emptyList(),
     val moderationReason: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun hasPoll(): Boolean = pollQuestion.isNotBlank() && pollOptions.size >= 2
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PollVote(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val optionIndex: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class OfficialAnnouncement(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val message: String = "",
+    val severity: String = "INFO", // INFO, UPDATE, ALERT
+    val active: Boolean = true,
+    val authorUid: String = "",
+    val authorName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -180,6 +208,13 @@ data class ChatMessage(
     val senderId: String = "",
     val text: String = "",
     val mediaKey: String = "",
+    val audioDataUrl: String = "",
+    val replyToMessageId: String = "",
+    val replyToText: String = "",
+    val replyToSenderId: String = "",
+    val deleted: Boolean = false,
+    val hiddenByAdmin: Boolean = false,
+    val moderationReason: String = "",
     val messageType: String = "TEXT",
     val seen: Boolean = false,
     val audioDurationSec: Long = 0L,
@@ -367,6 +402,8 @@ data class UserSettings(
     val tagsControl: String = "TODOS",
     val messagesControl: String = "TODOS",
     val followerApprovalRequired: Boolean = false,
+    val showOnlineStatus: Boolean = true,
+    val viewOthersOnlineStatus: Boolean = true,
     val hideStoryFromUserIds: List<String> = emptyList(),
     val notificationsEnabled: Boolean = true,
     val notifyLikes: Boolean = true,
@@ -396,6 +433,8 @@ data class UserSettings(
         "tagsControl" to tagsControl.takeIf { it in setOf("TODOS", "SEGUIDORES", "NINGUEM") }.orEmpty().ifBlank { "TODOS" },
         "messagesControl" to messagesControl.takeIf { it in setOf("TODOS", "SEGUIDORES", "SOLICITACOES") }.orEmpty().ifBlank { "TODOS" },
         "followerApprovalRequired" to followerApprovalRequired,
+        "showOnlineStatus" to showOnlineStatus,
+        "viewOthersOnlineStatus" to viewOthersOnlineStatus,
         "hideStoryFromUserIds" to hideStoryFromUserIds.distinct().take(50),
         "notificationsEnabled" to notificationsEnabled,
         "notifyLikes" to notifyLikes,
@@ -525,3 +564,55 @@ fun extractMentions(text: String): List<String> =
         .distinct()
         .take(15)
         .toList()
+
+// --- Help Center Support Tickets & Live Chat ---
+
+@Keep
+@IgnoreExtraProperties
+data class SupportTicket(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userHandle: String = "",
+    val userAvatarKey: String = "",
+    val subject: String = "",
+    val category: String = "PROBLEMA",
+    val status: String = "OPEN",
+    val lastMessageText: String = "",
+    val lastSenderRole: String = "USER",
+    val unreadByAdmin: Boolean = true,
+    val unreadByUser: Boolean = false,
+    val assignedAdminUid: String = "",
+    val assignedAdminName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SupportMessage(
+    @DocumentId val id: String = "",
+    val ticketOwnerUid: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val senderRole: String = "USER",
+    val text: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+fun supportCategoryLabel(category: String): String = when (category) {
+    "PROBLEMA" -> "Problema"
+    "CONTA" -> "Conta e acesso"
+    "ERRO" -> "Erro no app"
+    "DENUNCIA" -> "Denúncia"
+    "OUTRO" -> "Outro"
+    else -> category
+}
+
+fun supportStatusLabel(status: String): String = when (status) {
+    "OPEN" -> "Pendente"
+    "IN_PROGRESS" -> "Em atendimento"
+    "RESOLVED" -> "Resolvido"
+    else -> status
+}
+

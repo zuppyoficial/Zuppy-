@@ -18,4 +18,7 @@ export const FIREBASE_CONFIG = {
 export const FIRESTORE_DATABASE_ID =
   "ai-studio-android-zuppy-7e1c8b85-6a58-47de-8a0a-4ce2e09b9726";
 
-export const OFFICIAL_SITE_URL = "../official-site/index.html";
+export const OFFICIAL_SITE_URL =
+  typeof window !== "undefined" && window.location.pathname.includes("/web-app/")
+    ? "../official-site/index.html"
+    : "./official-site/index.html";

@@ -9,6 +9,7 @@ import {
   createPost,
   createReel,
   createStory,
+  createSupportTicket,
   deletePost,
   deletePostComment,
   ensureUserProfile,
@@ -18,6 +19,7 @@ import {
   logoutUser,
   markChatRead,
   markNotificationRead,
+  markSupportTicketRead,
   observeAuth,
   observeChatMessages,
   observeChats,
@@ -26,26 +28,106 @@ import {
   observeNotifications,
   observePostComments,
   observePosts,
+  observePrivateInfo,
   observeReelComments,
   observeReels,
   observeStories,
+  observeSupportMessages,
   observeUserAcceptances,
+  observeUserSupportTickets,
   observeUsers,
+  observeAnnouncements,
+  observePollVotes,
   recordLegalAcceptances,
+  replyToStory,
   sendChatMessage,
+  sendSupportMessage,
   signInWithGoogle,
+  softDeleteChatMessage,
   submitDataRequest,
   submitReport,
+  toggleBlockUser,
   toggleFollow,
   togglePostLike,
+  togglePostPinned,
   toggleReelLike,
-  updateOwnProfile
+  updateOwnProfile,
+  voteOnPoll
 } from "./data.js";
 import { renderAppShell, renderAuthScreen, renderModal } from "./ui.js";
 import { DEFAULT_LEGAL_SUMMARIES } from "./utils.js";
 
 const DRAFT_KEY = "zuppy_web_consent_draft";
 const THEME_KEY = "zuppy_web_theme";
+const POST_DRAFTS_KEY = "zuppy_web_post_drafts_v1";
+const RECENT_ACCOUNTS_KEY = "zuppy_web_recent_accounts_v1";
+
+function loadRecentAccounts() {
+  try {
+    const raw = localStorage.getItem(RECENT_ACCOUNTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 8) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentAccounts(list) {
+  try {
+    localStorage.setItem(RECENT_ACCOUNTS_KEY, JSON.stringify((list || []).slice(0, 8)));
+  } catch {}
+}
+
+function recordRecentAccount(user, profile) {
+  const uid = String(user?.uid || "").trim();
+  const email = String(user?.email || "").trim().toLowerCase();
+  if (!uid && !email) return loadRecentAccounts();
+  const list = loadRecentAccounts();
+  const prev = list.find((a) => (uid && a.uid === uid) || (email && a.email === email));
+  const badgeType = profile?.verified
+    ? profile.badgeType || "VERIFIED"
+    : prev?.badgeType || "NONE";
+  const merged = {
+    uid: uid || prev?.uid || "",
+    email: email || prev?.email || "",
+    displayName: (profile?.displayName || user?.displayName || prev?.displayName || "Conta Zuppy").trim(),
+    handle: String(profile?.handle || prev?.handle || "").replace(/^@/, ""),
+    avatarKey: profile?.avatarKey || prev?.avatarKey || "mascot",
+    badgeType,
+    lastUsedAt: Date.now()
+  };
+  const next = [
+    merged,
+    ...list.filter((a) => !(uid && a.uid === uid) && !(email && a.email === email))
+  ].slice(0, 8);
+  saveRecentAccounts(next);
+  return next;
+}
+
+function removeRecentAccount(uid, email) {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  const next = loadRecentAccounts().filter(
+    (a) => !(uid && a.uid === uid) && !(cleanEmail && String(a.email || "").toLowerCase() === cleanEmail)
+  );
+  saveRecentAccounts(next);
+  return next;
+}
+
+function loadPostDrafts() {
+  try {
+    const raw = localStorage.getItem(POST_DRAFTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 12) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePostDrafts(list) {
+  try {
+    localStorage.setItem(POST_DRAFTS_KEY, JSON.stringify((list || []).slice(0, 12)));
+  } catch {}
+}
 
 const state = {
   booting: true,
@@ -69,18 +151,38 @@ const state = {
   notifications: [],
   activeChatId: null,
   chatMessages: [],
+  chatSearch: "",
+  blockedIds: [],
+  replyingTo: null,
+  replyingComment: null,
+  recentAccounts: loadRecentAccounts(),
+  isRecordingAudio: false,
+  supportTickets: [],
+  activeSupportTicketId: null,
+  supportMessages: [],
   activeComments: [],
   likedPosts: {},
   likedReels: {},
   carouselIndex: {},
   activeHashtag: "",
+  exploreCategory: "ALL",
+  exploreOnlyVerified: false,
+  announcements: [],
+  dismissedAnnouncementIds: [],
+  pollVotesByPost: {},
+  drafts: loadPostDrafts(),
   searchQuery: "",
   modal: null
 };
 
 let unsubs = [];
 let chatMsgUnsub = null;
+let supportMsgUnsub = null;
 let commentsUnsub = null;
+const pollUnsubs = new Map();
+let mediaRecorder = null;
+let audioChunks = [];
+let audioStartMs = 0;
 
 function applyTheme(theme) {
   state.theme = theme === "light" ? "light" : "dark";
@@ -219,6 +321,37 @@ function clearSubscriptions() {
     commentsUnsub();
     commentsUnsub = null;
   }
+  if (supportMsgUnsub) {
+    supportMsgUnsub();
+    supportMsgUnsub = null;
+  }
+  pollUnsubs.forEach((fn) => typeof fn === "function" && fn());
+  pollUnsubs.clear();
+}
+
+function syncPollListeners(posts) {
+  const activePollIds = new Set(
+    (posts || [])
+      .filter((p) => p.pollQuestion && Array.isArray(p.pollOptions) && p.pollOptions.length >= 2)
+      .map((p) => p.id)
+  );
+  for (const [postId, fn] of pollUnsubs.entries()) {
+    if (!activePollIds.has(postId)) {
+      if (typeof fn === "function") fn();
+      pollUnsubs.delete(postId);
+    }
+  }
+  activePollIds.forEach((postId) => {
+    if (!pollUnsubs.has(postId)) {
+      pollUnsubs.set(
+        postId,
+        observePollVotes(postId, (votes) => {
+          state.pollVotesByPost[postId] = votes;
+          render();
+        })
+      );
+    }
+  });
 }
 
 async function hydrateLikeStates(uid) {
@@ -258,7 +391,12 @@ function startUserSubscriptions(uid) {
     }),
     observePosts(async (posts) => {
       state.posts = posts;
+      syncPollListeners(posts);
       await hydrateLikeStates(uid);
+      render();
+    }),
+    observeAnnouncements((announcements) => {
+      state.announcements = announcements;
       render();
     }),
     observeStories((stories) => {
@@ -287,8 +425,38 @@ function startUserSubscriptions(uid) {
       state.acceptancesLoaded = true;
       checkReacceptanceGate();
       render();
+    }),
+    observePrivateInfo(uid, (info) => {
+      state.blockedIds = Array.isArray(info?.blockedUserIds) ? info.blockedUserIds : [];
+      render();
+    }),
+    observeUserSupportTickets(uid, (tickets) => {
+      state.supportTickets = tickets;
+      if (state.modal?.type === "support") renderModalOnly();
+      render();
     })
   );
+}
+
+function attachSupportMessages(ticketId) {
+  if (supportMsgUnsub) {
+    supportMsgUnsub();
+    supportMsgUnsub = null;
+  }
+  state.activeSupportTicketId = ticketId;
+  state.supportMessages = [];
+  if (!ticketId || !state.authUser) {
+    if (state.modal?.type === "support") renderModalOnly();
+    return;
+  }
+  const ticket = state.supportTickets.find((t) => t.id === ticketId);
+  if (ticket) markSupportTicketRead(ticket);
+  supportMsgUnsub = observeSupportMessages(ticketId, ticket?.userId || state.authUser.uid, (msgs) => {
+    state.supportMessages = msgs;
+    if (state.modal?.type === "support") renderModalOnly();
+    const box = document.getElementById("support-chat-scroll");
+    if (box) box.scrollTop = box.scrollHeight;
+  });
 }
 
 function attachChatMessages(chatId) {
@@ -349,8 +517,10 @@ function render() {
 
   if (state.booting) return;
 
-  const searchFocused = document.activeElement?.id === "explore-search-input";
-  const searchPos = searchFocused ? document.activeElement.selectionStart : null;
+  const activeId = document.activeElement?.id;
+  const preserveFocusId =
+    activeId === "explore-search-input" || activeId === "chat-search-input" ? activeId : null;
+  const searchPos = preserveFocusId ? document.activeElement.selectionStart : null;
 
   if (!state.authUser || !state.profile) {
     app.className = "";
@@ -362,8 +532,8 @@ function render() {
 
   renderModalOnly();
 
-  if (searchFocused) {
-    const input = document.getElementById("explore-search-input");
+  if (preserveFocusId) {
+    const input = document.getElementById(preserveFocusId);
     if (input) {
       input.focus();
       if (searchPos !== null) input.setSelectionRange(searchPos, searchPos);
@@ -389,8 +559,12 @@ document.addEventListener("change", (e) => {
 
 document.addEventListener("input", (e) => {
   const target = e.target;
-  if (target instanceof HTMLInputElement && target.id === "explore-search-input") {
+  if (!(target instanceof HTMLInputElement)) return;
+  if (target.id === "explore-search-input") {
     state.searchQuery = target.value;
+    render();
+  } else if (target.id === "chat-search-input") {
+    state.chatSearch = target.value;
     render();
   }
 });
@@ -434,17 +608,65 @@ document.addEventListener("click", async (e) => {
           await signInWithGoogle();
         } catch (err) {
           localStorage.removeItem(DRAFT_KEY);
-          state.authError =
-            err?.code === "auth/unauthorized-domain"
-              ? "Este domínio Web ainda não foi autorizado em Firebase Authentication → Authorized domains."
-              : err?.code === "auth/popup-closed-by-user"
-                ? "Login cancelado."
-                : err?.message || "Não foi possível entrar com Google.";
+          const code = err?.code || "";
+          if (code === "auth/unauthorized-domain") {
+            state.authError = `Domínio "${window.location.hostname}" não autorizado. Adicione exatamente "${window.location.hostname}" (sem https:// e sem barra) em Firebase Console → Authentication → Settings → Authorized domains. (${code})`;
+          } else if (code === "auth/operation-not-allowed") {
+            state.authError = `O login com Google está desativado no Firebase. Ative em Authentication → Sign-in method → Google. (${code})`;
+          } else if (code === "auth/api-key-not-valid" || code === "auth/invalid-api-key") {
+            state.authError = `A chave Web do Firebase precisa de um App Web registrado. Em Firebase Console → Configurações do projeto → Seus apps → Adicionar Web (</>), copie a configuração para web-app/firebase-config.js. (${code})`;
+          } else if (code === "auth/popup-closed-by-user") {
+            state.authError = "Login cancelado.";
+          } else {
+            state.authError = `${err?.message || "Não foi possível entrar com Google."}${code ? ` (${code})` : ""}`;
+          }
         } finally {
           state.authBusy = false;
           render();
         }
         break;
+
+      case "open-account-switcher":
+        state.modal = { type: "account-switcher" };
+        renderModalOnly();
+        break;
+
+      case "switch-google-account": {
+        const emailHint = el.getAttribute("data-email") || "";
+        if (!state.authUser && (!state.authConsent.terms || !state.authConsent.privacy)) {
+          state.authError = "Aceite os Termos de Uso e declare ciência da Política de Privacidade para continuar.";
+          render();
+          return;
+        }
+        state.authError = "";
+        state.authBusy = true;
+        if (!state.authUser) saveConsentDraft();
+        render();
+        try {
+          await signInWithGoogle(emailHint);
+          state.modal = null;
+        } catch (err) {
+          const code = err?.code || "";
+          if (code === "auth/popup-closed-by-user") {
+            toast("Troca de conta cancelada.");
+          } else {
+            toast(`Falha ao trocar de conta: ${err?.message || code || "tente novamente."}`);
+          }
+        } finally {
+          state.authBusy = false;
+          render();
+        }
+        break;
+      }
+
+      case "remove-saved-account": {
+        const uid = el.getAttribute("data-uid") || "";
+        const email = el.getAttribute("data-email") || "";
+        state.recentAccounts = removeRecentAccount(uid, email);
+        if (state.modal?.type === "account-switcher") renderModalOnly();
+        else render();
+        break;
+      }
 
       case "logout":
         clearSubscriptions();
@@ -453,6 +675,7 @@ document.addEventListener("click", async (e) => {
         state.profile = null;
         state.modal = null;
         state.activeChatId = null;
+        state.replyingComment = null;
         state.likedPosts = {};
         state.likedReels = {};
         state.acceptancesLoaded = false;
@@ -472,20 +695,161 @@ document.addEventListener("click", async (e) => {
         break;
       }
 
-      case "open-create-post":
-        state.modal = { type: "create-post", mediaKeys: ["rooftop"] };
+      case "open-create-post": {
+        const mode = el.getAttribute("data-mode") || "post";
+        state.modal = {
+          type: "create-post",
+          mediaKeys: ["rooftop"],
+          withPoll: mode === "poll",
+          showDrafts: mode === "drafts",
+          caption: "",
+          location: "",
+          pollQuestion: "",
+          pollOptions: ["", ""]
+        };
         renderModalOnly();
         break;
+      }
+
+      case "toggle-composer-mode": {
+        const mode = el.getAttribute("data-mode") || "post";
+        const caption = document.getElementById("post-caption")?.value ?? state.modal?.caption ?? "";
+        const location = document.getElementById("post-location")?.value ?? state.modal?.location ?? "";
+        const pollQuestion = document.getElementById("poll-question")?.value ?? state.modal?.pollQuestion ?? "";
+        const pollOptions = [0, 1, 2, 3].map(
+          (i) => document.getElementById(`poll-opt-${i}`)?.value ?? state.modal?.pollOptions?.[i] ?? ""
+        );
+        state.modal = {
+          ...state.modal,
+          caption,
+          location,
+          pollQuestion,
+          pollOptions,
+          withPoll: mode === "poll",
+          showDrafts: mode === "drafts"
+        };
+        renderModalOnly();
+        break;
+      }
+
+      case "save-draft": {
+        const caption = (document.getElementById("post-caption")?.value || "").trim();
+        const location = (document.getElementById("post-location")?.value || "").trim();
+        const pollQuestion = (document.getElementById("poll-question")?.value || "").trim();
+        const pollOptions = [0, 1, 2, 3].map((i) => (document.getElementById(`poll-opt-${i}`)?.value || "").trim());
+        const mediaKeys = state.modal?.mediaKeys || ["rooftop"];
+        if (!caption && !pollQuestion) {
+          toast("Escreva uma legenda ou pergunta para salvar o rascunho.");
+          return;
+        }
+        const newDraft = {
+          id: `d_${Date.now()}`,
+          caption,
+          location,
+          mediaKeys,
+          withPoll: Boolean(state.modal?.withPoll),
+          pollQuestion,
+          pollOptions,
+          savedAt: Date.now()
+        };
+        state.drafts = [newDraft, ...(state.drafts || [])].slice(0, 12);
+        savePostDrafts(state.drafts);
+        toast("Rascunho salvo!");
+        renderModalOnly();
+        break;
+      }
+
+      case "load-draft": {
+        const draftId = el.getAttribute("data-id");
+        const found = (state.drafts || []).find((d) => d.id === draftId);
+        if (found) {
+          state.modal = {
+            type: "create-post",
+            mediaKeys: found.mediaKeys?.length ? found.mediaKeys : ["rooftop"],
+            caption: found.caption || "",
+            location: found.location || "",
+            withPoll: Boolean(found.withPoll || found.pollQuestion),
+            pollQuestion: found.pollQuestion || "",
+            pollOptions: Array.isArray(found.pollOptions) ? found.pollOptions : ["", ""],
+            showDrafts: false
+          };
+          renderModalOnly();
+        }
+        break;
+      }
+
+      case "delete-draft": {
+        const draftId = el.getAttribute("data-id");
+        state.drafts = (state.drafts || []).filter((d) => d.id !== draftId);
+        savePostDrafts(state.drafts);
+        toast("Rascunho removido.");
+        renderModalOnly();
+        break;
+      }
+
+      case "dismiss-announcement": {
+        const id = el.getAttribute("data-id");
+        if (id && !state.dismissedAnnouncementIds.includes(id)) {
+          state.dismissedAnnouncementIds = [...state.dismissedAnnouncementIds, id];
+          render();
+        }
+        break;
+      }
+
+      case "filter-explore-cat":
+        state.exploreCategory = el.getAttribute("data-cat") || "ALL";
+        render();
+        break;
+
+      case "toggle-explore-verified":
+        state.exploreOnlyVerified = !state.exploreOnlyVerified;
+        render();
+        break;
+
+      case "toggle-pin-post": {
+        const post = state.posts.find((p) => p.id === el.getAttribute("data-id"));
+        if (!post) return;
+        const nextPinned = !Boolean(post.pinned);
+        await togglePostPinned(post.id, nextPinned);
+        toast(nextPinned ? "Post fixado no topo do perfil!" : "Post desafixado.");
+        break;
+      }
+
+      case "vote-poll": {
+        const postId = el.getAttribute("data-id");
+        const optionIndex = Number(el.getAttribute("data-index") || 0);
+        if (!postId || !state.authUser) return;
+        await voteOnPoll(postId, state.authUser.uid, optionIndex);
+        toast("Voto registrado!");
+        break;
+      }
+
+      case "story-react": {
+        const storyId = el.getAttribute("data-id");
+        const emoji = el.getAttribute("data-emoji") || "";
+        const story = state.stories.find((s) => s.id === storyId);
+        if (!story || !emoji) return;
+        const targetUser = state.users.find((u) => (u.uid || u.id) === story.authorId) || null;
+        await replyToStory({ story, actor: state.profile, targetUser, reactionEmoji: emoji });
+        toast(`Reação ${emoji} enviada!`);
+        break;
+      }
 
       case "toggle-post-media": {
         const key = el.getAttribute("data-key");
+        const caption = document.getElementById("post-caption")?.value ?? state.modal?.caption ?? "";
+        const location = document.getElementById("post-location")?.value ?? state.modal?.location ?? "";
+        const pollQuestion = document.getElementById("poll-question")?.value ?? state.modal?.pollQuestion ?? "";
+        const pollOptions = [0, 1, 2, 3].map(
+          (i) => document.getElementById(`poll-opt-${i}`)?.value ?? state.modal?.pollOptions?.[i] ?? ""
+        );
         const list = [...(state.modal?.mediaKeys || [])];
         if (list.includes(key)) {
           if (list.length > 1) list.splice(list.indexOf(key), 1);
         } else if (list.length < 5) {
           list.push(key);
         }
-        state.modal = { ...state.modal, mediaKeys: list };
+        state.modal = { ...state.modal, mediaKeys: list, caption, location, pollQuestion, pollOptions };
         renderModalOnly();
         break;
       }
@@ -583,6 +947,40 @@ document.addEventListener("click", async (e) => {
         );
         break;
 
+      case "reply-comment": {
+        const handle = el.getAttribute("data-handle") || "";
+        const commentId = el.getAttribute("data-comment-id") || "";
+        if (handle) {
+          state.replyingComment = { id: commentId, handle };
+          renderModalOnly();
+          const input = document.getElementById("comment-input");
+          if (input) {
+            const prefix = `@${handle} `;
+            if (!input.value.toLowerCase().startsWith(prefix.toLowerCase())) {
+              input.value = prefix + input.value.trimStart();
+            }
+            input.focus();
+          }
+        }
+        break;
+      }
+
+      case "cancel-comment-reply": {
+        const prevHandle = state.replyingComment?.handle || "";
+        const prevVal = document.getElementById("comment-input")?.value || "";
+        state.replyingComment = null;
+        renderModalOnly();
+        const input = document.getElementById("comment-input");
+        if (input) {
+          const prefix = `@${prevHandle} `;
+          input.value = prevVal.toLowerCase().startsWith(prefix.toLowerCase())
+            ? prevVal.slice(prefix.length)
+            : prevVal;
+          input.focus();
+        }
+        break;
+      }
+
       case "delete-comment": {
         const postId = el.getAttribute("data-post-id");
         const commentId = el.getAttribute("data-comment-id");
@@ -632,14 +1030,169 @@ document.addEventListener("click", async (e) => {
         break;
 
       case "close-chat":
+        state.replyingTo = null;
         attachChatMessages(null);
         break;
+
+      case "open-chat-photo":
+        state.modal = { type: "photo-viewer", src: el.getAttribute("data-src") || "" };
+        renderModalOnly();
+        break;
+
+      case "reply-msg": {
+        const msgId = el.getAttribute("data-id");
+        const found = state.chatMessages.find((m) => m.id === msgId);
+        if (found) {
+          state.replyingTo = found;
+          render();
+        }
+        break;
+      }
+
+      case "cancel-reply":
+        state.replyingTo = null;
+        render();
+        break;
+
+      case "delete-msg": {
+        const chatId = el.getAttribute("data-chat-id");
+        const msgId = el.getAttribute("data-id");
+        if (chatId && msgId && confirm("Apagar esta mensagem?")) {
+          await softDeleteChatMessage(chatId, msgId);
+          toast("Mensagem apagada.");
+        }
+        break;
+      }
+
+      case "toggle-block-user": {
+        const targetUid = el.getAttribute("data-uid");
+        const currentlyBlocked = el.getAttribute("data-blocked") === "1";
+        const handle = el.getAttribute("data-handle") || "usuário";
+        if (!targetUid) break;
+        const ok = confirm(
+          currentlyBlocked
+            ? `Desbloquear @${handle}? Vocês poderão voltar a trocar mensagens.`
+            : `Bloquear @${handle}? O envio de mensagens nesta conversa ficará suspenso.`
+        );
+        if (!ok) break;
+        await toggleBlockUser(state.authUser.uid, targetUid, currentlyBlocked);
+        toast(currentlyBlocked ? "Usuário desbloqueado." : "Usuário bloqueado.");
+        break;
+      }
+
+      case "open-chat-report": {
+        const chatId = el.getAttribute("data-chat-id") || "";
+        const handle = el.getAttribute("data-handle") || "";
+        state.modal = { type: "report", targetType: "CHAT", targetId: chatId, handle };
+        renderModalOnly();
+        break;
+      }
+
+      case "open-msg-report": {
+        const chatId = el.getAttribute("data-chat-id") || "";
+        const msgId = el.getAttribute("data-id") || "";
+        const handle = el.getAttribute("data-handle") || "";
+        const msg = state.chatMessages.find((m) => m.id === msgId);
+        const snippet = msg ? (msg.messageType === "AUDIO" ? "Áudio" : msg.messageType === "PHOTO" ? "Foto" : msg.text.slice(0, 90)) : "";
+        state.modal = {
+          type: "report",
+          targetType: "MESSAGE",
+          targetId: `${chatId}__${msgId}`.slice(0, 128),
+          handle,
+          snippet
+        };
+        renderModalOnly();
+        break;
+      }
+
+      case "open-support":
+        state.modal = { type: "support" };
+        renderModalOnly();
+        break;
+
+      case "select-support-ticket":
+        attachSupportMessages(el.getAttribute("data-id"));
+        break;
+
+      case "close-support-ticket":
+        attachSupportMessages(null);
+        break;
+
+      case "toggle-web-audio": {
+        if (!state.activeChatId) break;
+        if (state.isRecordingAudio && mediaRecorder) {
+          state.isRecordingAudio = false;
+          mediaRecorder.stop();
+          break;
+        }
+        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+          toast("Seu navegador não suporta gravação de áudio.");
+          break;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          audioChunks = [];
+          audioStartMs = Date.now();
+          mediaRecorder = new MediaRecorder(stream);
+          mediaRecorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) audioChunks.push(ev.data);
+          };
+          mediaRecorder.onstop = async () => {
+            stream.getTracks().forEach((t) => t.stop());
+            const durationSec = Math.max(1, Math.min(30, Math.round((Date.now() - audioStartMs) / 1000)));
+            const blob = new Blob(audioChunks, { type: mediaRecorder?.mimeType || "audio/webm" });
+            mediaRecorder = null;
+            audioChunks = [];
+            if (blob.size > 140000) {
+              toast("Áudio muito grande. Grave até 30 segundos.");
+              render();
+              return;
+            }
+            const reader = new FileReader();
+            reader.onloadend = async () => {
+              const dataUrl = String(reader.result || "");
+              const chat = state.chats.find((c) => c.id === state.activeChatId);
+              if (chat && dataUrl.startsWith("data:audio/") && dataUrl.length <= 200000) {
+                const otherUid = (chat.participantIds || []).find((id) => id !== state.authUser.uid) || state.authUser.uid;
+                await sendChatMessage(chat, state.profile, otherUid, "Mensagem de voz", {
+                  messageType: "AUDIO",
+                  audioDurationSec: durationSec,
+                  audioDataUrl: dataUrl
+                });
+              }
+              render();
+            };
+            reader.readAsDataURL(blob);
+          };
+          mediaRecorder.start();
+          state.isRecordingAudio = true;
+          render();
+        } catch {
+          toast("Permissão de microfone negada.");
+          state.isRecordingAudio = false;
+          render();
+        }
+        break;
+      }
 
       case "open-notif": {
         const notifId = el.getAttribute("data-id");
         const actorId = el.getAttribute("data-actor");
+        const type = el.getAttribute("data-type");
+        const targetId = el.getAttribute("data-target");
+        const handle = el.getAttribute("data-handle");
+        const message = el.getAttribute("data-message") || "";
         if (notifId) markNotificationRead(notifId);
-        if (actorId) navigate("perfil", actorId);
+        if (type === "MESSAGE" && (handle === "suportezuppy" || message.startsWith("Suporte Zuppy:"))) {
+          state.modal = { type: "support" };
+          renderModalOnly();
+          if (targetId) attachSupportMessages(targetId);
+        } else if (type === "MESSAGE" && targetId) {
+          navigate("mensagens");
+          attachChatMessages(targetId);
+        } else if (actorId) {
+          navigate("perfil", actorId);
+        }
         break;
       }
 
@@ -652,7 +1205,9 @@ document.addEventListener("click", async (e) => {
         state.modal = {
           type: "report",
           targetType: el.getAttribute("data-type") || "POST",
-          targetId: el.getAttribute("data-id") || ""
+          targetId: el.getAttribute("data-id") || "",
+          handle: el.getAttribute("data-handle") || "",
+          snippet: el.getAttribute("data-snippet") || ""
         };
         renderModalOnly();
         break;
@@ -703,10 +1258,32 @@ document.addEventListener("submit", async (e) => {
       const caption = document.getElementById("post-caption")?.value || "";
       const location = document.getElementById("post-location")?.value || "";
       const mediaKeys = state.modal?.mediaKeys || ["rooftop"];
-      await createPost({ author: state.profile, caption, location, mediaKeys });
+      const pollQuestion = state.modal?.withPoll ? (document.getElementById("poll-question")?.value || "") : "";
+      const pollOptions = state.modal?.withPoll
+        ? [0, 1, 2, 3].map((i) => document.getElementById(`poll-opt-${i}`)?.value || "")
+        : [];
+      if (state.modal?.withPoll) {
+        const filledOpts = pollOptions.map((o) => o.trim()).filter(Boolean);
+        if (pollQuestion.trim().length < 3 || filledOpts.length < 2) {
+          toast("Para enquete, informe uma pergunta e pelo menos 2 opções.");
+          return;
+        }
+      }
+      await createPost({ author: state.profile, caption, location, mediaKeys, pollQuestion, pollOptions });
       state.modal = null;
-      toast("Publicação enviada!");
+      toast(pollQuestion.trim() ? "Enquete publicada!" : "Publicação enviada!");
       navigate("feed");
+    } else if (form.id === "story-reply-form") {
+      const storyId = form.getAttribute("data-story-id");
+      const input = document.getElementById("story-reply-input");
+      const text = (input?.value || "").trim();
+      const story = state.stories.find((s) => s.id === storyId);
+      if (story && text) {
+        const targetUser = state.users.find((u) => (u.uid || u.id) === story.authorId) || null;
+        if (input) input.value = "";
+        await replyToStory({ story, actor: state.profile, targetUser, text });
+        toast("Resposta enviada na conversa!");
+      }
     } else if (form.id === "create-story-form") {
       const caption = document.getElementById("story-caption")?.value || "";
       const highlightTitle = document.getElementById("story-highlight")?.value || "";
@@ -735,7 +1312,9 @@ document.addEventListener("submit", async (e) => {
         const post = state.posts.find((p) => p.id === state.modal.targetId);
         if (post) await addPostComment(post, state.profile, text);
       }
+      state.replyingComment = null;
       if (input) input.value = "";
+      renderModalOnly();
     } else if (form.id === "chat-send-form") {
       const input = document.getElementById("chat-msg-input");
       const text = input?.value || "";
@@ -743,8 +1322,15 @@ document.addEventListener("submit", async (e) => {
       const chat = state.chats.find((c) => c.id === state.activeChatId);
       if (!chat) return;
       const otherUid = (chat.participantIds || []).find((id) => id !== state.authUser.uid) || state.authUser.uid;
+      if (state.blockedIds.includes(otherUid)) return;
+      const rep = state.replyingTo;
+      state.replyingTo = null;
       if (input) input.value = "";
-      await sendChatMessage(chat, state.profile, otherUid, text);
+      await sendChatMessage(chat, state.profile, otherUid, text, {
+        replyToMessageId: rep?.id || "",
+        replyToText: rep ? (rep.text || (rep.messageType === "AUDIO" ? "Áudio" : "Foto")).slice(0, 200) : "",
+        replyToSenderId: rep?.senderId || ""
+      });
     } else if (form.id === "edit-profile-form") {
       await updateOwnProfile(state.authUser.uid, {
         displayName: document.getElementById("prof-name")?.value,
@@ -758,15 +1344,57 @@ document.addEventListener("submit", async (e) => {
       toast("Perfil atualizado!");
       render();
     } else if (form.id === "report-form") {
+      const reasonInput = document.getElementById("report-reason")?.value || "";
+      const targetType = state.modal?.targetType || "POST";
+      const targetId = state.modal?.targetId || "";
+      const handle = state.modal?.handle || "";
+      const snippet = state.modal?.snippet || "";
+      const openSupport = Boolean(document.getElementById("report-open-support")?.checked);
+      const formattedReason =
+        targetType === "CHAT" || targetType === "MESSAGE"
+          ? `[${targetType === "CHAT" ? "Conversa" : "Mensagem"} com @${handle}] ${reasonInput}${snippet ? ` · "${snippet}"` : ""}`
+          : targetType === "COMMENT"
+            ? `[Comentário de @${handle}] ${reasonInput}${snippet ? ` · "${snippet}"` : ""}`
+            : reasonInput;
       await submitReport({
         reporterId: state.authUser.uid,
-        targetType: state.modal?.targetType || "POST",
-        targetId: state.modal?.targetId || "",
-        reason: document.getElementById("report-reason")?.value
+        targetType,
+        targetId,
+        reason: formattedReason
       });
-      state.modal = null;
-      toast("Denúncia registrada para moderação.");
-      render();
+      if (openSupport && (targetType === "CHAT" || targetType === "MESSAGE")) {
+        const ticketId = await createSupportTicket({
+          user: state.profile,
+          subject: targetType === "CHAT" ? `Análise de conversa com @${handle}` : `Análise de mensagem de @${handle}`,
+          category: "DENUNCIA",
+          firstMessage: `Enviei um relato para análise.\nMotivo: ${reasonInput}\n${snippet ? `Conteúdo: "${snippet}"\n` : ""}Alvo: ${targetId}`
+        });
+        state.modal = { type: "support" };
+        renderModalOnly();
+        attachSupportMessages(ticketId);
+        toast("Relato enviado e chamado aberto no suporte!");
+      } else {
+        state.modal = null;
+        toast("Denúncia registrada para moderação.");
+        render();
+      }
+    } else if (form.id === "support-new-form") {
+      const ticketId = await createSupportTicket({
+        user: state.profile,
+        category: document.getElementById("support-category")?.value || "PROBLEMA",
+        subject: document.getElementById("support-subject")?.value || "",
+        firstMessage: document.getElementById("support-message")?.value || ""
+      });
+      attachSupportMessages(ticketId);
+      toast("Atendimento iniciado!");
+    } else if (form.id === "support-msg-form") {
+      const input = document.getElementById("support-msg-input");
+      const text = input?.value || "";
+      const ticket = state.supportTickets.find((t) => t.id === state.activeSupportTicketId);
+      if (ticket && text.trim()) {
+        if (input) input.value = "";
+        await sendSupportMessage({ ticket, sender: state.profile, text });
+      }
     } else if (form.id === "lgpd-form") {
       await submitDataRequest({
         user: state.authUser,
@@ -817,6 +1445,7 @@ window.addEventListener("hashchange", () => {
     state.authUser = user;
     try {
       state.profile = await ensureUserProfile(user);
+      state.recentAccounts = recordRecentAccount(user, state.profile);
       await flushConsentDraft(user);
       startUserSubscriptions(user.uid);
     } catch (err) {
