@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -62,13 +63,14 @@ internal fun LazyListScope.adminAlertsTab(
     reports: List<SafetyReport>,
     pendingVerifications: List<VerificationRequest>,
     suspendedUsers: List<UserProfile>,
+    pendingAppealsCount: Int = 0,
     onJumpToTab: (Int) -> Unit
 ) {
     val openReports = reports.count { AdminAnalytics.isReportPending(it.status) }
     item {
         Text("Central de Notificações Administrativas", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
     }
-    if (openReports == 0 && pendingVerifications.isEmpty() && suspendedUsers.isEmpty()) {
+    if (openReports == 0 && pendingVerifications.isEmpty() && suspendedUsers.isEmpty() && pendingAppealsCount == 0) {
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -140,6 +142,25 @@ internal fun LazyListScope.adminAlertsTab(
             }
         }
     }
+    if (pendingAppealsCount > 0) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, AdminStatusWarning.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.Rounded.Gavel, null, tint = AdminStatusWarning, modifier = Modifier.size(24.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("$pendingAppealsCount apelação(ões) aguardando análise", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("Usuários suspensos ou banidos contestaram a decisão.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    OutlinedButton(onClick = { onJumpToTab(5) }) { Text("Analisar") }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -156,8 +177,8 @@ internal fun LazyListScope.adminPostsModerationTab(
     val filtered = posts.filter { post ->
         when (selectedFilter) {
             "HIDDEN" -> post.hidden
-            "VIDEO" -> post.mediaType == "VIDEO"
-            "PHOTO" -> post.mediaType != "VIDEO"
+            "POLL" -> post.hasPoll()
+            "PHOTO" -> !post.hasPoll() && post.mediaKeys.isNotEmpty()
             else -> true
         }
     }
@@ -165,7 +186,12 @@ internal fun LazyListScope.adminPostsModerationTab(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Moderação de Publicações (${filtered.size}/${posts.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("ALL" to "Todas", "HIDDEN" to "Ocultadas (${posts.count { it.hidden }})", "PHOTO" to "Fotos", "VIDEO" to "Vídeos")
+                listOf(
+                    "ALL" to "Todas",
+                    "HIDDEN" to "Ocultadas (${posts.count { it.hidden }})",
+                    "PHOTO" to "Fotos",
+                    "POLL" to "Enquetes (${posts.count { it.hasPoll() }})"
+                )
                     .forEach { (key, label) ->
                         FilterChip(selected = selectedFilter == key, onClick = { onSelectFilter(key) }, label = { Text(label) })
                     }
@@ -334,7 +360,7 @@ internal fun LazyListScope.adminCommentsTab(
             item {
                 Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Text("Carregando comentários de Posts e Reels...")
+                    Text("Carregando comentários das publicações...")
                 }
             }
         }

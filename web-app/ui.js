@@ -3,6 +3,7 @@
    ========================================================================== */
 
 import { OFFICIAL_SITE_URL } from "./firebase-config.js";
+import { generateQrSvg } from "./qr.js";
 import {
   DEFAULT_LEGAL_SUMMARIES,
   MEDIA_PRESETS,
@@ -42,7 +43,7 @@ export function renderAuthScreen(state) {
           <h1>Sua rede social em qualquer navegador.</h1>
           <p>
             Conectado ao mesmo banco de dados Firebase do aplicativo Android. Compartilhe fotos,
-            Stories e Reels, siga criadores e converse em tempo real com privacidade.
+            Stories, enquetes e debates, siga criadores e converse em tempo real com privacidade.
           </p>
           <div class="auth-hero-preview" aria-hidden="true">
             <img src="assets/zuppy-rooftop.jpg" alt="" />
@@ -137,16 +138,33 @@ export function renderAuthScreen(state) {
   `;
 }
 
+function isVerifiedForPromotion(user) {
+  if (!user || !user.verified) return false;
+  return ["VERIFIED", "CREATOR", "OFFICIAL"].includes(String(user.badgeType || "VERIFIED").toUpperCase());
+}
+
+function isPostActivelyPromoted(post) {
+  if (!post || !post.promoted) return false;
+  if (!post.promotedUntil) return true;
+  const d = post.promotedUntil.toDate ? post.promotedUntil.toDate() : new Date(post.promotedUntil);
+  return d.getTime() > Date.now();
+}
+
 export function renderAppShell(state) {
   const me = state.profile;
-  const unreadNotifs = state.notifications.filter((n) => !n.read).length;
+  const unreadNotifsList = state.notifications.filter((n) => !n.read);
+  const unreadNotifs = unreadNotifsList.length;
+  const unreadLikes = unreadNotifsList.filter((n) => n.type === "LIKE").length;
+  const unreadComments = unreadNotifsList.filter((n) => n.type === "COMMENT" || n.type === "REPLY").length;
+  const unreadFollows = unreadNotifsList.filter((n) => n.type === "FOLLOW").length;
   const unreadChats = state.chats.filter((c) => (c.unreadBy || []).includes(me.uid)).length;
+  const notifLabel = unreadNotifs > 0 ? `Notificações` : "Notificações";
   const navItems = [
     { id: "feed", label: "Início", icon: "home", badge: 0 },
     { id: "explorar", label: "Explorar", icon: "compass", badge: 0 },
-    { id: "reels", label: "Reels", icon: "reels", badge: 0 },
+    { id: "enquetes", label: "Enquetes", icon: "poll", badge: 0 },
     { id: "mensagens", label: "Mensagens", icon: "chat", badge: unreadChats },
-    { id: "notificacoes", label: "Notificações", icon: "bell", badge: unreadNotifs },
+    { id: "notificacoes", label: notifLabel, icon: "bell", badge: unreadNotifs, breakdown: { unreadLikes, unreadComments, unreadFollows } },
     { id: "perfil", label: "Perfil", icon: "user", badge: 0 }
   ];
 
@@ -154,6 +172,15 @@ export function renderAppShell(state) {
   const suggestions = state.users
     .filter((u) => u.uid !== me.uid && !u.banned)
     .slice(0, 5);
+
+  const breakdownHtml =
+    unreadLikes > 0 || unreadComments > 0 || unreadFollows > 0
+      ? `<button type="button" class="notif-breakdown-pill" data-action="open-route" data-route="notificacoes" aria-label="Resumo de novas notificações">
+          ${unreadLikes > 0 ? `<span class="nb-like">❤️ ${unreadLikes}</span>` : ""}
+          ${unreadComments > 0 ? `<span class="nb-comment">💬 ${unreadComments}</span>` : ""}
+          ${unreadFollows > 0 ? `<span class="nb-follow">👤 ${unreadFollows}</span>` : ""}
+        </button>`
+      : "";
 
   return `
     <div class="topbar-mobile">
@@ -165,8 +192,10 @@ export function renderAppShell(state) {
         <button type="button" class="icon-btn" data-action="open-create-post" aria-label="Criar publicação">
           ${getIcon("plus", 20)}
         </button>
-        <button type="button" class="icon-btn" data-action="open-route" data-route="notificacoes" aria-label="Notificações">
+        ${breakdownHtml}
+        <button type="button" class="icon-btn notif-bell-btn ${unreadNotifs > 0 ? "has-unread" : ""}" data-action="open-route" data-route="notificacoes" aria-label="Notificações${unreadNotifs > 0 ? ` (${unreadNotifs} novas)` : ""}">
           ${getIcon("bell", 20)}
+          ${unreadNotifs > 0 ? `<span class="bell-counter-badge">${unreadNotifs > 99 ? "99+" : unreadNotifs}</span>` : ""}
         </button>
         <button type="button" class="icon-btn" data-action="toggle-theme" aria-label="Alternar tema">
           ${state.theme === "dark" ? getIcon("sun", 19) : getIcon("moon", 19)}
@@ -186,12 +215,12 @@ export function renderAppShell(state) {
             (item) => `
           <button
             type="button"
-            class="nav-item ${state.route === item.id && !(item.id === "perfil" && state.profileTargetUid && state.profileTargetUid !== me.uid) ? "active" : ""}"
+            class="nav-item ${item.id === "notificacoes" && item.badge > 0 ? "has-unread" : ""} ${state.route === item.id && !(item.id === "perfil" && state.profileTargetUid && state.profileTargetUid !== me.uid) ? "active" : ""}"
             data-action="open-route"
             data-route="${item.id}"
           >
             ${getIcon(item.icon, 20)}
-            <span>${item.label}</span>
+            <span>${item.label}${item.breakdown && (item.breakdown.unreadLikes > 0 || item.breakdown.unreadComments > 0 || item.breakdown.unreadFollows > 0) ? `<small class="nav-breakdown">${[item.breakdown.unreadLikes > 0 ? `❤️${item.breakdown.unreadLikes}` : "", item.breakdown.unreadComments > 0 ? `💬${item.breakdown.unreadComments}` : "", item.breakdown.unreadFollows > 0 ? `👤${item.breakdown.unreadFollows}` : ""].filter(Boolean).join(" ")}</small>` : ""}</span>
             ${item.badge > 0 ? `<span class="count-badge">${item.badge > 99 ? "99+" : item.badge}</span>` : ""}
           </button>`
           )
@@ -288,7 +317,7 @@ export function renderAppShell(state) {
       ${[
         { id: "feed", label: "Início", icon: "home", badge: 0 },
         { id: "explorar", label: "Explorar", icon: "compass", badge: 0 },
-        { id: "reels", label: "Reels", icon: "reels", badge: 0 },
+        { id: "enquetes", label: "Enquetes", icon: "poll", badge: 0 },
         { id: "mensagens", label: "Chat", icon: "chat", badge: unreadChats },
         { id: "perfil", label: "Perfil", icon: "user", badge: 0 }
       ]
@@ -314,8 +343,9 @@ function renderMainRoute(state) {
   switch (state.route) {
     case "explorar":
       return renderExploreView(state);
+    case "enquetes":
     case "reels":
-      return renderReelsView(state);
+      return renderPollsView(state);
     case "mensagens":
       return renderMessagesView(state);
     case "notificacoes":
@@ -327,12 +357,54 @@ function renderMainRoute(state) {
   }
 }
 
+function renderSuggestedStrip(state) {
+  const me = state.profile;
+  const candidates = state.users
+    .filter((u) => u.uid !== me.uid && !u.banned && !isFollowing(state, u.uid))
+    .slice(0, 8);
+  if (!candidates.length) return "";
+  return `
+    <div class="suggested-strip" aria-label="Sugestões para seguir">
+      <div class="suggested-strip-head">
+        <span>Sugestões para seguir</span>
+      </div>
+      <div class="suggested-strip-row">
+        ${candidates
+          .map(
+            (u) => `
+          <div class="suggested-card">
+            <button type="button" class="suggested-card-profile" data-action="open-profile" data-uid="${escapeHtml(u.uid)}">
+              <img class="avatar" src="${escapeHtml(resolveAvatar(u))}" alt="${escapeHtml(u.displayName)}" />
+              <div class="user-name-line" style="justify-content:center;font-size:13px;">
+                <span>${escapeHtml(u.displayName)}</span>
+                ${verifiedBadgeHtml(u, 12)}
+              </div>
+              <div class="muted small">@${escapeHtml(u.handle)}</div>
+            </button>
+            <button type="button" class="btn-primary btn-sm" style="width:100%;" data-action="toggle-follow" data-uid="${escapeHtml(u.uid)}">Seguir</button>
+          </div>`
+          )
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
 function renderFeedView(state) {
   const me = state.profile;
   const activeTag = state.activeHashtag;
-  const posts = activeTag
+  const feedTab = state.feedTab || "for-you";
+  const followingIds = new Set(
+    (state.follows || []).filter((f) => f.followerId === me.uid).map((f) => f.targetId)
+  );
+  let posts = activeTag
     ? state.posts.filter((p) => (p.hashtags || []).includes(activeTag) || String(p.caption || "").toLowerCase().includes(`#${activeTag}`))
     : state.posts;
+  if (feedTab === "following" && !activeTag) {
+    posts = posts.filter((p) => followingIds.has(p.authorId) || p.authorId === me.uid);
+  } else {
+    posts = [...posts].sort((a, b) => Number(isPostActivelyPromoted(b)) - Number(isPostActivelyPromoted(a)));
+  }
 
   const stories = state.stories;
   const dismissed = new Set(state.dismissedAnnouncementIds || []);
@@ -342,10 +414,13 @@ function renderFeedView(state) {
   return `
     <div class="page-header">
       <h1>Início</h1>
-      <button type="button" class="btn-secondary btn-sm" data-action="open-create-story">
-        ${getIcon("plus", 15)}
-        <span>Novo Story</span>
-      </button>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button type="button" class="btn-ghost btn-sm" data-action="refresh-view" aria-label="Atualizar feed">↻ Atualizar</button>
+        <button type="button" class="btn-secondary btn-sm" data-action="open-create-story">
+          ${getIcon("plus", 15)}
+          <span>Novo Story</span>
+        </button>
+      </div>
     </div>
 
     ${
@@ -400,6 +475,11 @@ function renderFeedView(state) {
         .join("")}
     </div>
 
+    <div class="feed-mode-tabs" role="tablist" aria-label="Filtro do feed">
+      <button type="button" role="tab" aria-selected="${feedTab === "for-you"}" class="feed-tab-btn ${feedTab === "for-you" ? "active" : ""}" data-action="set-feed-tab" data-tab="for-you">Para você</button>
+      <button type="button" role="tab" aria-selected="${feedTab === "following"}" class="feed-tab-btn ${feedTab === "following" ? "active" : ""}" data-action="set-feed-tab" data-tab="following">Seguindo</button>
+    </div>
+
     ${
       activeTag
         ? `<div class="info-box" style="display:flex;align-items:center;justify-content:space-between;">
@@ -411,12 +491,21 @@ function renderFeedView(state) {
 
     ${
       posts.length
-        ? posts.map((post) => renderPostCard(state, post)).join("")
+        ? posts
+            .map((post, idx) => {
+              const card = renderPostCard(state, post);
+              if (feedTab === "for-you" && idx === 1) {
+                return card + renderSuggestedStrip(state);
+              }
+              return card;
+            })
+            .join("") +
+          (feedTab === "for-you" && posts.length <= 1 ? renderSuggestedStrip(state) : "")
         : `<div class="empty-state">
-            <h3>Nenhuma publicação encontrada</h3>
-            <p>${activeTag ? "Tente limpar o filtro de hashtag." : "Publique sua primeira foto para inaugurar o feed!"}</p>
-            <button type="button" class="btn-primary" style="margin-top:12px;" data-action="open-create-post">Criar publicação</button>
-          </div>`
+            <h3>${feedTab === "following" ? "Nada de quem você segue ainda" : "Nenhuma publicação encontrada"}</h3>
+            <p>${feedTab === "following" ? "Siga pessoas abaixo para acompanhar as publicações delas aqui." : activeTag ? "Tente limpar o filtro de hashtag." : "Publique sua primeira foto para inaugurar o feed!"}</p>
+            <button type="button" class="btn-primary" style="margin-top:12px;" data-action="${feedTab === "following" ? "set-feed-tab" : "open-create-post"}" ${feedTab === "following" ? 'data-tab="for-you"' : ""}>${feedTab === "following" ? "Explorar Para você" : "Criar publicação"}</button>
+          </div>${feedTab === "following" ? renderSuggestedStrip(state) : ""}`
     }
   `;
 }
@@ -435,6 +524,9 @@ function renderPostCard(state, post) {
   const activeSlide = slides[Math.min(idx, slides.length - 1)];
   const liked = Boolean(state.likedPosts[post.id]);
   const isMine = post.authorId === state.authUser?.uid;
+  const isPromoted = isPostActivelyPromoted(post);
+  const canIPromote = isMine && isVerifiedForPromotion(state.profile);
+  const promoCls = String(author.badgeType || "").toUpperCase() === "OFFICIAL" ? "gold" : "blue";
   const pollOptions = Array.isArray(post.pollOptions) ? post.pollOptions.filter(Boolean) : [];
   const hasPoll = Boolean(post.pollQuestion && pollOptions.length >= 2);
   const pollVotes = hasPoll ? state.pollVotesByPost?.[post.id] || [] : [];
@@ -442,7 +534,7 @@ function renderPostCard(state, post) {
   const myVote = hasPoll ? pollVotes.find((v) => v.userId === state.authUser?.uid) : null;
 
   return `
-    <article class="post-card">
+    <article class="post-card ${isPromoted ? `promoted-${promoCls}` : ""}">
       <div class="post-head">
         <button type="button" class="post-author-btn" data-action="open-profile" data-uid="${escapeHtml(author.uid)}">
           <img class="avatar" src="${escapeHtml(resolveAvatar(author))}" alt="${escapeHtml(author.displayName)}" />
@@ -451,6 +543,7 @@ function renderPostCard(state, post) {
               <span>${escapeHtml(author.displayName)}</span>
               ${verifiedBadgeHtml(author, 15)}
               ${post.pinned ? `<span class="pin-badge">📌 Fixado</span>` : ""}
+              ${isPromoted ? `<span class="promo-badge ${promoCls}">📢 Promovido${post.promotedLabel ? ` · ${escapeHtml(post.promotedLabel)}` : ""}</span>` : ""}
             </div>
             <div class="muted small">@${escapeHtml(author.handle)} · ${escapeHtml(formatRelativeTime(post.createdAt))}${post.location ? ` · ${escapeHtml(post.location)}` : ""}</div>
           </div>
@@ -458,6 +551,7 @@ function renderPostCard(state, post) {
         ${
           isMine
             ? `<div style="display:flex;align-items:center;gap:2px;">
+                ${canIPromote ? `<button type="button" class="btn-ghost btn-sm" data-action="open-promote-post" data-id="${escapeHtml(post.id)}" title="${isPromoted ? "Gerenciar promoção" : "Promover publicação"}">📢 ${isPromoted ? "Gerenciar" : "Promover"}</button>` : ""}
                 <button type="button" class="btn-ghost btn-sm" data-action="toggle-pin-post" data-id="${escapeHtml(post.id)}" title="${post.pinned ? "Desafixar do perfil" : "Fixar no topo do perfil"}">${post.pinned ? "Desafixar" : "📌 Fixar"}</button>
                 <button type="button" class="icon-btn" data-action="delete-post" data-id="${escapeHtml(post.id)}" aria-label="Excluir publicação" title="Excluir">${getIcon("trash", 18)}</button>
               </div>`
@@ -676,6 +770,53 @@ function renderExploreView(state) {
   `;
 }
 
+function renderPollsView(state) {
+  const filter = state.pollsFilter || "all";
+  const debateTags = new Set(["debate", "enquete", "opiniao", "opinião", "pergunta", "votacao", "votação"]);
+  const hasPoll = (p) => Boolean(p.pollQuestion && Array.isArray(p.pollOptions) && p.pollOptions.filter(Boolean).length >= 2);
+  const isDebate = (p) =>
+    Number(p.commentsCount || 0) > 0 ||
+    String(p.caption || "").includes("?") ||
+    (p.hashtags || []).some((t) => debateTags.has(String(t || "").toLowerCase()));
+
+  let items = [];
+  if (filter === "polls") {
+    items = state.posts.filter(hasPoll);
+  } else if (filter === "debates") {
+    items = state.posts.filter((p) => !hasPoll(p) && isDebate(p))
+      .sort((a, b) => Number(b.commentsCount || 0) - Number(a.commentsCount || 0));
+  } else {
+    items = state.posts.filter((p) => hasPoll(p) || isDebate(p))
+      .sort((a, b) => (Number(hasPoll(b)) - Number(hasPoll(a))) || (Number(b.commentsCount || 0) - Number(a.commentsCount || 0)));
+  }
+
+  return `
+    <div class="page-header">
+      <h1>Enquetes e debates</h1>
+      <button type="button" class="btn-primary btn-sm" data-action="open-create-post" data-mode="poll">
+        ${getIcon("plus", 16)}
+        <span>Nova enquete</span>
+      </button>
+    </div>
+
+    <div class="feed-mode-tabs" role="tablist" aria-label="Filtrar enquetes e debates">
+      <button type="button" class="feed-tab-btn ${filter === "all" ? "active" : ""}" data-action="set-polls-filter" data-filter="all">Tudo</button>
+      <button type="button" class="feed-tab-btn ${filter === "polls" ? "active" : ""}" data-action="set-polls-filter" data-filter="polls">📊 Enquetes</button>
+      <button type="button" class="feed-tab-btn ${filter === "debates" ? "active" : ""}" data-action="set-polls-filter" data-filter="debates">💬 Debates</button>
+    </div>
+
+    ${
+      items.length
+        ? items.map((post) => renderPostCard(state, post)).join("")
+        : `<div class="empty-state">
+            <h3>${filter === "debates" ? "Nenhum debate aberto ainda" : "Nenhuma enquete aberta"}</h3>
+            <p>Que tal puxar um assunto novo ou criar uma votação para a comunidade?</p>
+            <button type="button" class="btn-primary" style="margin-top:12px;" data-action="open-create-post" data-mode="poll">Criar primeira enquete</button>
+          </div>`
+    }
+  `;
+}
+
 function renderReelsView(state) {
   return `
     <div class="page-header">
@@ -698,6 +839,7 @@ function renderReelsView(state) {
                   avatarKey: reel.authorAvatarKey || "mascot"
                 };
                 const liked = Boolean(state.likedReels[reel.id]);
+                const isOwnReel = reel.authorId === state.authUser?.uid;
                 return `
               <article class="reel-card">
                 <img class="reel-bg" src="${escapeHtml(resolveMedia(reel.mediaKey, "studio"))}" alt="${escapeHtml(reel.caption || "Reel")}" />
@@ -725,9 +867,15 @@ function renderReelsView(state) {
                       ${getIcon("comment", 20)}
                     </button>
                     <span class="small">${Number(reel.commentsCount || 0)}</span>
-                    <button type="button" class="reel-action-btn" data-action="open-report" data-type="REEL" data-id="${escapeHtml(reel.id)}" aria-label="Denunciar Reel">
-                      ${getIcon("flag", 18)}
-                    </button>
+                    ${
+                      isOwnReel
+                        ? `<button type="button" class="reel-action-btn" data-action="delete-reel" data-id="${escapeHtml(reel.id)}" aria-label="Excluir meu Reel" title="Excluir Reel">
+                            ${getIcon("trash", 18)}
+                          </button>`
+                        : `<button type="button" class="reel-action-btn" data-action="open-report" data-type="REEL" data-id="${escapeHtml(reel.id)}" aria-label="Denunciar Reel">
+                            ${getIcon("flag", 18)}
+                          </button>`
+                    }
                   </div>
                 </div>
               </article>`;
@@ -913,6 +1061,17 @@ function renderMessagesView(state) {
                           body = safeAudio
                             ? `<audio controls preload="metadata" style="max-width:210px;height:32px;" src="${escapeHtml(safeAudio)}"></audio><div class="small muted">Áudio · ${escapeHtml(String(m.audioDurationSec || 0))}s</div>`
                             : `<div>🎤 Áudio · ${escapeHtml(String(m.audioDurationSec || 0))}s</div>`;
+                        } else if (m.messageType === "POST_SHARE") {
+                          body = `
+                            <div class="shared-post-card">
+                              ${m.mediaKey ? `<img src="${escapeHtml(resolveMedia(m.mediaKey, "rooftop"))}" alt="Publicação compartilhada" />` : ""}
+                              <div class="shared-post-meta">
+                                <strong>Publicação de ${escapeHtml(m.sharedPostAuthor || "@zuppy")}</strong>
+                                ${m.sharedPostCaption ? `<div class="small">${escapeHtml(m.sharedPostCaption)}</div>` : ""}
+                              </div>
+                            </div>
+                            ${m.text ? `<div style="margin-top:6px;">${escapeHtml(m.text)}</div>` : ""}
+                          `;
                         } else {
                           body = `<div>${escapeHtml(m.text || "")}</div>`;
                         }
@@ -995,14 +1154,52 @@ function renderMessagesView(state) {
 }
 
 function renderNotificationsView(state) {
+  const all = state.notifications || [];
+  const unreadTotal = all.filter((n) => !n.read).length;
+  const unreadLikes = all.filter((n) => !n.read && n.type === "LIKE").length;
+  const unreadComments = all.filter((n) => !n.read && (n.type === "COMMENT" || n.type === "REPLY")).length;
+  const unreadFollows = all.filter((n) => !n.read && n.type === "FOLLOW").length;
+  const unreadMessages = all.filter((n) => !n.read && n.type === "MESSAGE").length;
+  const filter = state.notifFilter || "all";
+
+  const filtered = all.filter((n) => {
+    if (filter === "likes") return n.type === "LIKE";
+    if (filter === "comments") return n.type === "COMMENT" || n.type === "REPLY";
+    if (filter === "follows") return n.type === "FOLLOW";
+    if (filter === "messages") return n.type === "MESSAGE";
+    return true;
+  });
+
   return `
     <div class="page-header">
-      <h1>Notificações</h1>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <h1>Notificações</h1>
+        ${unreadTotal > 0 ? `<span class="count-badge">${unreadTotal > 99 ? "99+" : unreadTotal}</span>` : ""}
+      </div>
+      <button type="button" class="btn-ghost btn-sm" data-action="refresh-view" aria-label="Atualizar notificações">↻ Atualizar</button>
     </div>
 
     ${
-      state.notifications.length
-        ? state.notifications
+      unreadLikes > 0 || unreadComments > 0 || unreadFollows > 0
+        ? `<div class="notif-summary-grid">
+            <div class="notif-summary-card like"><strong>${unreadLikes}</strong><span>Curtidas</span></div>
+            <div class="notif-summary-card comment"><strong>${unreadComments}</strong><span>Comentários</span></div>
+            <div class="notif-summary-card follow"><strong>${unreadFollows}</strong><span>Seguidores</span></div>
+          </div>`
+        : ""
+    }
+
+    <div class="feed-mode-tabs" role="tablist" aria-label="Filtrar notificações">
+      <button type="button" class="feed-tab-btn ${filter === "all" ? "active" : ""}" data-action="set-notif-filter" data-filter="all">Todas${unreadTotal > 0 ? ` (${unreadTotal})` : ""}</button>
+      <button type="button" class="feed-tab-btn ${filter === "likes" ? "active" : ""}" data-action="set-notif-filter" data-filter="likes">Curtidas${unreadLikes > 0 ? ` (${unreadLikes})` : ""}</button>
+      <button type="button" class="feed-tab-btn ${filter === "comments" ? "active" : ""}" data-action="set-notif-filter" data-filter="comments">Comentários${unreadComments > 0 ? ` (${unreadComments})` : ""}</button>
+      <button type="button" class="feed-tab-btn ${filter === "follows" ? "active" : ""}" data-action="set-notif-filter" data-filter="follows">Seguidores${unreadFollows > 0 ? ` (${unreadFollows})` : ""}</button>
+      <button type="button" class="feed-tab-btn ${filter === "messages" ? "active" : ""}" data-action="set-notif-filter" data-filter="messages">Mensagens${unreadMessages > 0 ? ` (${unreadMessages})` : ""}</button>
+    </div>
+
+    ${
+      filtered.length
+        ? filtered
             .map(
               (n) => `
           <button
@@ -1042,6 +1239,15 @@ function renderProfileView(state) {
     .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
   const followersCount = state.follows.filter((f) => f.targetId === profile.uid).length;
   const followingCount = state.follows.filter((f) => f.followerId === profile.uid).length;
+  const highlights = (state.stories || []).filter((s) => s.authorId === profile.uid && s.permanentHighlight);
+  const safeBioLink = /^https?:\/\/[^\s]+$/i.test(String(profile.bioLink || "").trim())
+    ? String(profile.bioLink).trim()
+    : "";
+  const displayBioLink = safeBioLink.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, "");
+  const canPromoteHere =
+    isMe &&
+    Boolean(profile.verified) &&
+    ["VERIFIED", "CREATOR", "OFFICIAL"].includes(String(profile.badgeType || "VERIFIED").toUpperCase());
 
   return `
     <div class="page-header">
@@ -1062,10 +1268,13 @@ function renderProfileView(state) {
             ${
               isMe
                 ? `<button type="button" class="btn-secondary btn-sm" data-action="open-edit-profile">${getIcon("edit", 15)} <span>Editar perfil</span></button>
+                   <button type="button" class="btn-secondary btn-sm" data-action="open-profile-qr" data-uid="${escapeHtml(profile.uid)}">QR Code</button>
+                   ${canPromoteHere ? `<button type="button" class="btn-primary btn-sm" data-action="open-creator-insights">📊 Métricas</button>` : ""}
                    <button type="button" class="btn-ghost btn-sm" data-action="open-account-switcher">${getIcon("user", 15)} <span>Alterar conta</span></button>
                    <button type="button" class="btn-ghost btn-sm" data-action="logout">${getIcon("logout", 15)} <span>Sair</span></button>`
                 : `<button type="button" class="${following ? "btn-secondary" : "btn-primary"} btn-sm" data-action="toggle-follow" data-uid="${escapeHtml(profile.uid)}">${following ? "Seguindo" : "Seguir"}</button>
                    <button type="button" class="btn-secondary btn-sm" data-action="start-chat-with" data-uid="${escapeHtml(profile.uid)}">${getIcon("chat", 15)} <span>Mensagem</span></button>
+                   <button type="button" class="btn-ghost btn-sm" data-action="open-profile-qr" data-uid="${escapeHtml(profile.uid)}">QR Code</button>
                    <button type="button" class="icon-btn" data-action="open-report" data-type="USER" data-id="${escapeHtml(profile.uid)}" aria-label="Denunciar perfil">${getIcon("flag", 17)}</button>`
             }
           </div>
@@ -1077,6 +1286,11 @@ function renderProfileView(state) {
         </div>
         <div class="muted">@${escapeHtml(profile.handle)}</div>
         ${profile.bio ? `<p style="margin:10px 0 0;font-size:14px;line-height:1.5;">${escapeHtml(profile.bio)}</p>` : ""}
+        ${
+          safeBioLink
+            ? `<a class="bio-link-pill" href="${escapeHtml(safeBioLink)}" target="_blank" rel="noopener noreferrer">🔗 ${escapeHtml(displayBioLink)}</a>`
+            : ""
+        }
 
         <div class="profile-stats">
           <span class="stat-btn"><strong>${userPosts.length}</strong> publicações</span>
@@ -1089,6 +1303,36 @@ function renderProfileView(state) {
         </div>
       </div>
     </section>
+
+    ${
+      highlights.length || isMe
+        ? `<section class="highlights-section">
+            <div class="highlights-head">
+              <h3>Destaques</h3>
+              ${isMe ? `<button type="button" class="btn-ghost btn-sm" data-action="open-highlights-manager">Gerenciar</button>` : ""}
+            </div>
+            <div class="highlights-row">
+              ${
+                isMe
+                  ? `<button type="button" class="highlight-item" data-action="open-highlights-manager">
+                      <span class="highlight-circle highlight-add">+</span>
+                      <span class="highlight-label">Novo</span>
+                    </button>`
+                  : ""
+              }
+              ${highlights
+                .map(
+                  (h) => `
+                <button type="button" class="highlight-item" data-action="open-story" data-id="${escapeHtml(h.id)}">
+                  <span class="highlight-circle"><img src="${escapeHtml(resolveMedia(h.mediaKey, "rooftop"))}" alt="${escapeHtml(h.highlightTitle || "Destaque")}" /></span>
+                  <span class="highlight-label">${escapeHtml(h.highlightTitle || "Destaque")}</span>
+                </button>`
+                )
+                .join("")}
+            </div>
+          </section>`
+        : ""
+    }
 
     <h3 style="margin:0 0 12px;">Publicações${isMe ? " <span class=\"muted small\" style=\"font-weight:400;\">(clique no alfinete para fixar no topo)</span>" : ""}</h3>
     ${
@@ -1104,7 +1348,7 @@ function renderProfileView(state) {
                     ? `<button type="button" data-action="toggle-pin-post" data-id="${escapeHtml(p.id)}" title="${p.pinned ? "Desafixar" : "Fixar no topo"}" style="position:absolute;top:6px;right:6px;z-index:3;border:none;border-radius:999px;background:rgba(15,23,42,0.72);color:#fff;width:28px;height:28px;font-size:13px;">${p.pinned ? "✕" : "📌"}</button>`
                     : ""
                 }
-                <button type="button" class="grid-tile" style="width:100%;" data-action="open-comments" data-type="post" data-id="${escapeHtml(p.id)}">
+                <button type="button" class="grid-tile" style="width:100%;" data-action="open-post-viewer" data-id="${escapeHtml(p.id)}">
                   <img src="${escapeHtml(resolveMedia((p.mediaKeys || [])[0] || "rooftop"))}" alt="" />
                   <div class="grid-tile-overlay">
                     <span>♥ ${Number(p.likesCount || 0)}</span>
@@ -1223,21 +1467,8 @@ export function renderModal(state) {
                   </div>`
                 : `
                   <div class="form-field">
-                    <label>Escolha até 5 artes (toque para marcar/desmarcar)</label>
-                    <div class="preset-grid">
-                      ${MEDIA_PRESETS.map(
-                        (p) => `
-                        <button
-                          type="button"
-                          class="preset-btn ${selected.includes(p.key) ? "selected" : ""}"
-                          data-action="toggle-post-media"
-                          data-key="${p.key}"
-                          title="${escapeHtml(p.label)}"
-                        >
-                          <img src="${p.src}" alt="${escapeHtml(p.label)}" />
-                        </button>`
-                      ).join("")}
-                    </div>
+                    <label for="post-media-url">URL da imagem (até 5 separadas por vírgula)</label>
+                    <input id="post-media-url" type="url" placeholder="https://..." value="${escapeHtml((modal.mediaKeys || []).filter((k) => /^https?:\/\//i.test(k)).join(", "))}" />
                   </div>
                   <div class="form-field">
                     <label for="post-caption">Legenda</label>
@@ -1287,15 +1518,8 @@ export function renderModal(state) {
           </div>
           <form class="modal-body" id="create-story-form">
             <div class="form-field">
-              <label>Arte do Story</label>
-              <div class="preset-grid">
-                ${MEDIA_PRESETS.map(
-                  (p) => `
-                  <button type="button" class="preset-btn ${selected === p.key ? "selected" : ""}" data-action="select-story-media" data-key="${p.key}">
-                    <img src="${p.src}" alt="${escapeHtml(p.label)}" />
-                  </button>`
-                ).join("")}
-              </div>
+              <label for="story-media-url">URL da foto do Story</label>
+              <input id="story-media-url" type="url" placeholder="https://..." required />
             </div>
             <div class="form-field">
               <label for="story-caption">Legenda</label>
@@ -1323,15 +1547,8 @@ export function renderModal(state) {
           </div>
           <form class="modal-body" id="create-reel-form">
             <div class="form-field">
-              <label>Capa do Reel</label>
-              <div class="preset-grid">
-                ${MEDIA_PRESETS.map(
-                  (p) => `
-                  <button type="button" class="preset-btn ${selected === p.key ? "selected" : ""}" data-action="select-reel-media" data-key="${p.key}">
-                    <img src="${p.src}" alt="${escapeHtml(p.label)}" />
-                  </button>`
-                ).join("")}
-              </div>
+              <label for="reel-media-url">URL da capa do Reel</label>
+              <input id="reel-media-url" type="url" placeholder="https://..." required />
             </div>
             <div class="form-field">
               <label for="reel-caption">Legenda</label>
@@ -1364,8 +1581,13 @@ export function renderModal(state) {
             <img class="avatar avatar-sm" src="${escapeHtml(resolveAvatar({ avatarKey: story.authorAvatarKey }))}" alt="" />
             <div style="flex:1;min-width:0;">
               <strong>${escapeHtml(story.authorName)}</strong>
-              <div class="small" style="opacity:0.85;">${escapeHtml(formatRelativeTime(story.createdAt))}</div>
+              <div class="small" style="opacity:0.85;">${story.permanentHighlight ? `Destaque: ${escapeHtml(story.highlightTitle || "Perfil")}` : escapeHtml(formatRelativeTime(story.createdAt))}</div>
             </div>
+            ${
+              isOwnStory
+                ? `<button type="button" class="btn-ghost btn-sm" style="color:${story.permanentHighlight ? "#fbbf24" : "#fff"};" data-action="toggle-story-highlight" data-id="${escapeHtml(story.id)}" data-permanent="${story.permanentHighlight ? "0" : "1"}">${story.permanentHighlight ? "★ Destaque" : "☆ Fixar"}</button>`
+                : ""
+            }
             <button type="button" class="icon-btn" style="color:#fff;" data-action="close-modal">${getIcon("close", 20)}</button>
           </div>
           <div class="story-viewer-bottom">
@@ -1386,6 +1608,69 @@ export function renderModal(state) {
                   </form>`
                 : ""
             }
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.type === "post-viewer") {
+    const post = state.posts.find((p) => p.id === modal.postId);
+    if (!post) return "";
+    const author = userById(state, post.authorId) || {
+      uid: post.authorId,
+      displayName: post.authorName || "Usuário Zuppy",
+      handle: post.authorHandle || "zuppy",
+      avatarKey: post.authorAvatarKey || "mascot"
+    };
+    const isMine = post.authorId === state.authUser?.uid;
+    const isLiked = Boolean(state.likedPosts?.[post.id]);
+    const slides = (post.mediaKeys || []).length ? post.mediaKeys : ["rooftop"];
+    const activeIdx = Math.min(state.carouselIndex?.[post.id] || 0, slides.length - 1);
+    return `
+      <div class="modal-backdrop" data-action="close-modal-bg">
+        <div class="modal-card" style="max-width:540px;">
+          <div class="modal-head">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+              <img class="avatar avatar-sm" src="${escapeHtml(resolveAvatar(author))}" alt="" />
+              <div style="min-width:0;">
+                <div class="user-name-line" style="font-size:14px;">
+                  <span>${escapeHtml(author.displayName)}</span>
+                  ${verifiedBadgeHtml(author, 13)}
+                  ${post.pinned ? `<span class="pin-badge">📌 Fixado</span>` : ""}
+                </div>
+                <div class="muted small">@${escapeHtml(author.handle)} · ${escapeHtml(formatRelativeTime(post.createdAt))}</div>
+              </div>
+            </div>
+            <button type="button" class="icon-btn" data-action="close-modal">${getIcon("close", 18)}</button>
+          </div>
+          <div class="post-media" style="margin:0;border-radius:0;">
+            <img src="${escapeHtml(resolveMedia(slides[activeIdx], "rooftop"))}" alt="${escapeHtml(post.caption || "Foto da publicação")}" style="width:100%;max-height:62vh;object-fit:contain;background:#000;" />
+            ${
+              slides.length > 1
+                ? `<div class="carousel-controls">
+                    ${slides
+                      .map(
+                        (_, i) =>
+                          `<button type="button" class="carousel-dot ${i === activeIdx ? "active" : ""}" data-action="carousel-dot" data-id="${escapeHtml(post.id)}" data-index="${i}" aria-label="Foto ${i + 1}"></button>`
+                      )
+                      .join("")}
+                  </div>`
+                : ""
+            }
+          </div>
+          <div class="modal-body" style="padding:12px 16px;">
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+              <button type="button" class="btn-ghost btn-sm" data-action="toggle-like-post" data-id="${escapeHtml(post.id)}">${isLiked ? "❤️" : "🤍"} ${Number(post.likesCount || 0)}</button>
+              <button type="button" class="btn-ghost btn-sm" data-action="open-comments" data-type="post" data-id="${escapeHtml(post.id)}">💬 ${Number(post.commentsCount || 0)} Comentários</button>
+              ${
+                isMine
+                  ? `<button type="button" class="btn-ghost btn-sm" style="margin-left:auto;" data-action="toggle-pin-post" data-id="${escapeHtml(post.id)}">${post.pinned ? "Desafixar" : "📌 Fixar"}</button>`
+                  : ""
+              }
+            </div>
+            ${post.location ? `<div class="muted small" style="margin-bottom:4px;">📍 ${escapeHtml(post.location)}</div>` : ""}
+            ${post.caption ? `<p style="margin:0;font-size:14px;line-height:1.45;">${escapeHtml(post.caption)}</p>` : ""}
           </div>
         </div>
       </div>
@@ -1415,6 +1700,16 @@ export function renderModal(state) {
                       const handleLabel = c.authorHandle || c.authorName || "zuppy";
                       const authorUser = userById(state, c.authorId);
                       const isMine = c.authorId === state.authUser.uid;
+                      const likeUsers = c.likeUsers || {};
+                      const likeCount = Object.values(likeUsers).filter(Boolean).length;
+                      const likedByMe = Boolean(likeUsers[state.authUser.uid]);
+                      const reactionUsers = c.reactionUsers || {};
+                      const myReaction = reactionUsers[state.authUser.uid] || "";
+                      const reactionCounts = {};
+                      Object.values(reactionUsers).forEach((em) => {
+                        if (em) reactionCounts[em] = (reactionCounts[em] || 0) + 1;
+                      });
+                      const showPicker = state.reactingCommentId === c.id;
                       return `
                   <div class="comment-row" style="align-items:flex-start;">
                     <img class="avatar avatar-sm" style="width:30px;height:30px;" src="${escapeHtml(resolveAvatar({ avatarKey: c.authorAvatarKey }))}" alt="" />
@@ -1424,19 +1719,48 @@ export function renderModal(state) {
                       </div>
                       <div class="comment-meta-row">
                         <span>${escapeHtml(formatRelativeTime(c.createdAt))}</span>
-                        <button type="button" class="comment-action-link" data-action="reply-comment" data-handle="${escapeHtml(handleLabel)}" data-comment-id="${escapeHtml(c.id)}">Responder</button>
                         ${
-                          !isMine
-                            ? `<button type="button" class="comment-action-link danger" data-action="open-report" data-type="COMMENT" data-id="${escapeHtml(c.id)}" data-handle="${escapeHtml(handleLabel)}" data-snippet="${escapeHtml(String(c.text || "").slice(0, 80))}">Denunciar</button>`
+                          modal.targetType === "post"
+                            ? `<button type="button" class="comment-action-link ${likedByMe ? "liked" : ""}" data-action="toggle-comment-like" data-post-id="${escapeHtml(target.id)}" data-comment-id="${escapeHtml(c.id)}">${likedByMe ? "❤️" : "🤍"}${likeCount > 0 ? ` ${likeCount}` : ""}</button>
+                               <button type="button" class="comment-action-link" data-action="toggle-comment-picker" data-comment-id="${escapeHtml(c.id)}">${myReaction || "😊"}</button>`
                             : ""
                         }
+                        <button type="button" class="comment-action-link" data-action="reply-comment" data-handle="${escapeHtml(handleLabel)}" data-comment-id="${escapeHtml(c.id)}">Responder</button>
+                        <button type="button" class="comment-action-link danger" style="display:inline-flex;align-items:center;gap:3px;" data-action="open-report" data-type="COMMENT" data-id="${escapeHtml(c.id)}" data-handle="${escapeHtml(handleLabel)}" data-snippet="${escapeHtml(String(c.text || "").slice(0, 80))}">${getIcon("flag", 12)} <span>Denunciar</span></button>
                       </div>
+                      ${
+                        Object.keys(reactionCounts).length && modal.targetType === "post"
+                          ? `<div class="comment-reaction-pills">
+                              ${Object.entries(reactionCounts)
+                                .map(
+                                  ([em, cnt]) =>
+                                    `<button type="button" class="reaction-pill ${myReaction === em ? "mine" : ""}" data-action="react-comment" data-post-id="${escapeHtml(target.id)}" data-comment-id="${escapeHtml(c.id)}" data-emoji="${escapeHtml(em)}">${escapeHtml(em)} ${cnt}</button>`
+                                )
+                                .join("")}
+                            </div>`
+                          : ""
+                      }
+                      ${
+                        showPicker && modal.targetType === "post"
+                          ? `<div class="comment-emoji-picker">
+                              ${["❤️", "😂", "👏", "🔥", "😮", "😢"]
+                                .map(
+                                  (em) =>
+                                    `<button type="button" class="emoji-pick-btn" data-action="react-comment" data-post-id="${escapeHtml(target.id)}" data-comment-id="${escapeHtml(c.id)}" data-emoji="${em}">${em}</button>`
+                                )
+                                .join("")}
+                            </div>`
+                          : ""
+                      }
                     </div>
-                    ${
-                      isMine && modal.targetType === "post"
-                        ? `<button type="button" class="icon-btn" data-action="delete-comment" data-post-id="${escapeHtml(target.id)}" data-comment-id="${escapeHtml(c.id)}" aria-label="Excluir comentário">${getIcon("trash", 15)}</button>`
-                        : ""
-                    }
+                    <div style="display:flex;align-items:center;gap:2px;">
+                      <button type="button" class="icon-btn" style="color:#ef4444;" data-action="open-report" data-type="COMMENT" data-id="${escapeHtml(c.id)}" data-handle="${escapeHtml(handleLabel)}" data-snippet="${escapeHtml(String(c.text || "").slice(0, 80))}" aria-label="Denunciar comentário" title="Denunciar comentário">${getIcon("flag", 15)}</button>
+                      ${
+                        isMine && modal.targetType === "post"
+                          ? `<button type="button" class="icon-btn" data-action="delete-comment" data-post-id="${escapeHtml(target.id)}" data-comment-id="${escapeHtml(c.id)}" aria-label="Excluir comentário">${getIcon("trash", 15)}</button>`
+                          : ""
+                      }
+                    </div>
                   </div>`;
                     })
                     .join("")
@@ -1454,6 +1778,87 @@ export function renderModal(state) {
               <input id="comment-input" maxlength="500" placeholder="${replyTarget ? `Responder a @${escapeHtml(replyTarget.handle)}…` : "Adicione um comentário…"}" autocomplete="off" style="flex:1;padding:10px 14px;border-radius:999px;border:1px solid var(--border);background:var(--bg);outline:none;" />
               <button type="submit" class="btn-primary btn-sm">Enviar</button>
             </form>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.type === "promote-post") {
+    const post = state.posts.find((p) => p.id === modal.postId);
+    if (!post || !isVerifiedForPromotion(state.profile)) return "";
+    const isPromoted = isPostActivelyPromoted(post);
+    const defaultLabel = String(state.profile.badgeType || "").toUpperCase() === "OFFICIAL" ? "Empresa" : "Criador";
+    const curLabel = post.promotedLabel || defaultLabel;
+    return `
+      <div class="modal-backdrop" data-action="close-modal-bg">
+        <div class="modal-card">
+          <div class="modal-head">
+            <h3>${isPromoted ? "Gerenciar promoção" : "Promover publicação"}</h3>
+            <button type="button" class="icon-btn" data-action="close-modal">${getIcon("close", 18)}</button>
+          </div>
+          <form class="modal-body" id="promote-post-form" data-post-id="${escapeHtml(post.id)}" style="display:flex;flex-direction:column;gap:12px;">
+            <div class="info-box">Exclusivo para contas verificadas com selo azul ou amarelo. Destaca esta publicação no topo do Feed Para você.</div>
+            <div class="form-field">
+              <label for="promote-label">Rótulo de destaque</label>
+              <select id="promote-label">
+                ${["Destaque", "Criador", "Empresa", "Novidade"]
+                  .map((l) => `<option value="${l}" ${curLabel === l ? "selected" : ""}>${l}</option>`)
+                  .join("")}
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="promote-duration">Duração</label>
+              <select id="promote-duration">
+                <option value="24">24 horas</option>
+                <option value="72" selected>3 dias</option>
+                <option value="168">7 dias</option>
+              </select>
+            </div>
+            <button type="submit" class="btn-primary btn-block">${isPromoted ? "Atualizar promoção" : "Promover agora"}</button>
+            ${isPromoted ? `<button type="button" class="btn-secondary btn-block" data-action="stop-post-promotion" data-id="${escapeHtml(post.id)}">Encerrar promoção</button>` : ""}
+          </form>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.type === "share-post") {
+    const post = state.posts.find((p) => p.id === modal.postId);
+    if (!post) return "";
+    const me = state.profile;
+    const candidates = state.users.filter((u) => u.uid !== me.uid && !u.banned);
+    return `
+      <div class="modal-backdrop" data-action="close-modal-bg">
+        <div class="modal-card">
+          <div class="modal-head">
+            <h3>Compartilhar publicação</h3>
+            <button type="button" class="icon-btn" data-action="close-modal">${getIcon("close", 18)}</button>
+          </div>
+          <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+            <input type="text" id="share-post-note" placeholder="Mensagem opcional..." maxlength="240" style="padding:10px 14px;border-radius:12px;border:1px solid var(--border);background:var(--bg);" />
+            <div style="max-height:240px;overflow:auto;display:flex;flex-direction:column;gap:6px;">
+              ${
+                candidates.length
+                  ? candidates
+                      .map(
+                        (u) => `
+                    <div class="user-row">
+                      <div class="user-row-click" style="cursor:default;">
+                        <img class="avatar avatar-sm" src="${escapeHtml(resolveAvatar(u))}" alt="" />
+                        <div style="min-width:0;flex:1;">
+                          <div class="user-name-line"><span>${escapeHtml(u.displayName)}</span>${verifiedBadgeHtml(u, 13)}</div>
+                          <div class="muted small">@${escapeHtml(u.handle)}</div>
+                        </div>
+                      </div>
+                      <button type="button" class="btn-primary btn-sm" data-action="send-post-dm" data-post-id="${escapeHtml(post.id)}" data-uid="${escapeHtml(u.uid)}">Enviar</button>
+                    </div>`
+                      )
+                      .join("")
+                  : `<p class="muted small">Nenhum usuário disponível para envio.</p>`
+              }
+            </div>
+            <button type="button" class="btn-secondary btn-block" data-action="copy-post-link" data-id="${escapeHtml(post.id)}">Copiar link da publicação</button>
           </div>
         </div>
       </div>
@@ -1563,16 +1968,16 @@ export function renderModal(state) {
               <textarea id="prof-bio" rows="3" maxlength="240">${escapeHtml(me.bio || "")}</textarea>
             </div>
             <div class="form-field">
-              <label for="prof-avatar">Avatar</label>
-              <select id="prof-avatar">
-                ${MEDIA_PRESETS.map((p) => `<option value="${p.key}" ${(me.avatarKey || "mascot") === p.key ? "selected" : ""}>${escapeHtml(p.label)}</option>`).join("")}
-              </select>
+              <label for="prof-biolink">Link na bio (site, loja ou canal)</label>
+              <input id="prof-biolink" type="text" maxlength="200" placeholder="https://seusite.com" value="${escapeHtml(me.bioLink || "")}" />
             </div>
             <div class="form-field">
-              <label for="prof-cover">Capa</label>
-              <select id="prof-cover">
-                ${MEDIA_PRESETS.map((p) => `<option value="${p.key}" ${(me.coverKey || "cover") === p.key ? "selected" : ""}>${escapeHtml(p.label)}</option>`).join("")}
-              </select>
+              <label for="prof-avatar">URL da foto de perfil (opcional)</label>
+              <input id="prof-avatar" type="url" maxlength="500" placeholder="https://..." value="${escapeHtml(/^https?:\/\//i.test(me.avatarKey || "") ? me.avatarKey : "")}" />
+            </div>
+            <div class="form-field">
+              <label for="prof-cover">URL da foto de capa (opcional)</label>
+              <input id="prof-cover" type="url" maxlength="500" placeholder="https://..." value="${escapeHtml(/^https?:\/\//i.test(me.coverKey || "") ? me.coverKey : "")}" />
             </div>
             <label class="consent-item" style="margin-bottom:14px;">
               <input type="checkbox" id="prof-private" ${me.privateAccount ? "checked" : ""} />
@@ -1580,6 +1985,143 @@ export function renderModal(state) {
             </label>
             <button type="submit" class="btn-primary btn-block">Salvar alterações</button>
           </form>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.type === "profile-qr") {
+    const target = userById(state, modal.uid) || state.profile;
+    const targetUid = target.uid || target.id || "";
+    const shareUrl = `${window.location.origin}${window.location.pathname}#/perfil/${encodeURIComponent(targetUid)}`;
+    const qrSvg = generateQrSvg(shareUrl, 210);
+    return `
+      <div class="modal-backdrop" data-action="close-modal-bg">
+        <div class="modal-card" style="max-width:380px;text-align:center;">
+          <div class="modal-head">
+            <h3>QR Code do Perfil</h3>
+            <button type="button" class="icon-btn" data-action="close-modal">${getIcon("close", 18)}</button>
+          </div>
+          <div class="modal-body" style="display:flex;flex-direction:column;align-items:center;gap:12px;">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <img class="avatar avatar-sm" src="${escapeHtml(resolveAvatar(target))}" alt="" />
+              <div style="text-align:left;">
+                <div class="user-name-line"><strong>${escapeHtml(target.displayName || "Perfil Zuppy")}</strong>${verifiedBadgeHtml(target, 14)}</div>
+                <div class="small muted">@${escapeHtml(target.handle || "usuario")}</div>
+              </div>
+            </div>
+            <div class="qr-box">${qrSvg}</div>
+            <p class="small muted" style="margin:0;">Aponte a câmera para abrir este perfil diretamente no Zuppy.</p>
+            <div class="qr-url-preview">${escapeHtml(shareUrl)}</div>
+            <div style="display:flex;gap:8px;width:100%;">
+              <button type="button" class="btn-primary btn-block" data-action="copy-profile-link" data-url="${escapeHtml(shareUrl)}">Copiar link</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.type === "creator-insights") {
+    const me = state.profile;
+    const promoted = (state.posts || [])
+      .filter((p) => p.authorId === me.uid && p.promoted)
+      .sort((a, b) => Number(isPostActivelyPromoted(b)) - Number(isPostActivelyPromoted(a)) || Number(b.promoViewsCount || 0) - Number(a.promoViewsCount || 0));
+    const totalViews = promoted.reduce((sum, p) => sum + Number(p.promoViewsCount || 0), 0);
+    const totalClicks = promoted.reduce((sum, p) => sum + Number(p.promoClicksCount || 0), 0);
+    const totalLikes = promoted.reduce((sum, p) => sum + Number(p.likesCount || 0), 0);
+    const totalComments = promoted.reduce((sum, p) => sum + Number(p.commentsCount || 0), 0);
+    const totalShares = promoted.reduce((sum, p) => sum + Number(p.sharesCount || 0), 0);
+    const totalEng = totalLikes + totalClicks + totalComments + totalShares;
+    const rate = totalViews > 0 ? ((totalEng / totalViews) * 100).toFixed(1) : "0.0";
+    const activeCount = promoted.filter((p) => isPostActivelyPromoted(p)).length;
+
+    return `
+      <div class="modal-backdrop" data-action="close-modal-bg">
+        <div class="modal-card" style="max-width:560px;">
+          <div class="modal-head">
+            <h3>Métricas de Promoção</h3>
+            <button type="button" class="icon-btn" data-action="close-modal">${getIcon("close", 18)}</button>
+          </div>
+          <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+            <div class="small muted">${activeCount} ativa(s) · ${promoted.length} promovida(s) no total</div>
+            <div class="insights-kpi-grid">
+              <div class="insights-kpi"><strong>${totalViews}</strong><span>Alcance</span></div>
+              <div class="insights-kpi"><strong>${totalClicks}</strong><span>Cliques</span></div>
+              <div class="insights-kpi"><strong>${rate}%</strong><span>Engajamento</span></div>
+            </div>
+            <div class="small muted" style="display:flex;justify-content:space-around;padding:6px 0;border-radius:10px;background:var(--surface-2);">
+              <span>❤️ ${totalLikes} curtidas</span>
+              <span>💬 ${totalComments} comentários</span>
+              <span>↗ ${totalShares} compartilhamentos</span>
+            </div>
+            ${
+              promoted.length
+                ? promoted
+                    .map((p) => {
+                      const active = isPostActivelyPromoted(p);
+                      const v = Number(p.promoViewsCount || 0);
+                      const c = Number(p.promoClicksCount || 0);
+                      const eng = Number(p.likesCount || 0) + Number(p.commentsCount || 0) + Number(p.sharesCount || 0) + c;
+                      const pRate = v > 0 ? ((eng / v) * 100).toFixed(1) : "0.0";
+                      return `
+                    <div class="insights-post-card">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                        <span class="restricted-pill ${active ? "approved" : "pending"}">${active ? "Ativa" : "Expirada"}${p.promotedLabel ? ` · ${escapeHtml(p.promotedLabel)}` : ""}</span>
+                        <button type="button" class="btn-secondary btn-sm" data-action="open-promote-post" data-id="${escapeHtml(p.id)}">${active ? "Gerenciar" : "Promover de novo"}</button>
+                      </div>
+                      <p class="small" style="margin:6px 0;">${escapeHtml((p.caption || "Publicação sem legenda").slice(0, 120))}</p>
+                      <div class="small muted" style="display:flex;gap:12px;flex-wrap:wrap;">
+                        <span>👁 ${v}</span>
+                        <span>👆 ${c}</span>
+                        <span>❤️ ${Number(p.likesCount || 0)}</span>
+                        <span>💬 ${Number(p.commentsCount || 0)}</span>
+                        <span>↗ ${Number(p.sharesCount || 0)}</span>
+                        <strong style="color:var(--accent);">${pRate}%</strong>
+                      </div>
+                    </div>`;
+                    })
+                    .join("")
+                : `<div class="empty-state"><p>Você ainda não promoveu nenhuma publicação. Use o botão "Promover" no Feed para acompanhar resultados aqui.</p></div>`
+            }
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.type === "highlights-manager") {
+    const myStories = (state.stories || []).filter((s) => s.authorId === state.authUser?.uid);
+    return `
+      <div class="modal-backdrop" data-action="close-modal-bg">
+        <div class="modal-card" style="max-width:460px;">
+          <div class="modal-head">
+            <h3>Gerenciar Destaques</h3>
+            <button type="button" class="icon-btn" data-action="close-modal">${getIcon("close", 18)}</button>
+          </div>
+          <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+            ${
+              myStories.length
+                ? myStories
+                    .map(
+                      (s) => `
+                  <div class="insights-post-card" style="display:flex;align-items:center;gap:10px;">
+                    <img src="${escapeHtml(resolveMedia(s.mediaKey, "rooftop"))}" alt="" style="width:48px;height:48px;border-radius:10px;object-fit:cover;" />
+                    <div style="flex:1;min-width:0;">
+                      <strong class="small">${escapeHtml(s.permanentHighlight ? s.highlightTitle || "Destaque" : "Story ativo")}</strong>
+                      <div class="small muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s.caption || (s.permanentHighlight ? "Fixado no perfil" : "Expira em 24h"))}</div>
+                    </div>
+                    ${
+                      s.permanentHighlight
+                        ? `<button type="button" class="btn-ghost btn-sm" style="color:var(--danger);" data-action="toggle-story-highlight" data-id="${escapeHtml(s.id)}" data-permanent="0">Remover</button>`
+                        : `<button type="button" class="btn-primary btn-sm" data-action="toggle-story-highlight" data-id="${escapeHtml(s.id)}" data-permanent="1">Fixar</button>`
+                    }
+                  </div>`
+                    )
+                    .join("")
+                : `<p class="small muted">Publique um Story primeiro para fixá-lo nos Destaques do seu perfil.</p>`
+            }
+          </div>
         </div>
       </div>
     `;
@@ -1817,4 +2359,102 @@ export function renderModal(state) {
   }
 
   return "";
+}
+
+
+export function renderRestrictedScreen(state) {
+  const profile = state.profile || {};
+  const isBanned = Boolean(profile.banned);
+  const statusLabel = isBanned ? "CONTA BANIDA" : "CONTA SUSPENSA";
+  const title = isBanned ? "Sua conta foi banida" : "Sua conta foi suspensa";
+  const reason =
+    (isBanned ? profile.banReason : profile.suspendReason) ||
+    profile.suspendReason ||
+    "Violação das diretrizes da comunidade Zuppy.";
+  const appeals = Array.isArray(state.moderationAppeals) ? state.moderationAppeals : [];
+  const latest = appeals[0] || null;
+  const hasPending = appeals.some((a) => a.status === "PENDING");
+  const statusMap = {
+    PENDING: { label: "Em análise", cls: "pending" },
+    APPROVED: { label: "Aprovada", cls: "approved" },
+    REJECTED: { label: "Recusada", cls: "rejected" }
+  };
+  const stMeta = latest ? statusMap[latest.status] || { label: latest.status, cls: "pending" } : null;
+
+  return `
+    <div class="restricted-page">
+      <div class="restricted-card ${isBanned ? "is-banned" : "is-suspended"}">
+        <div class="restricted-icon">${isBanned ? "⛔" : "⚠️"}</div>
+        <span class="restricted-pill ${isBanned ? "danger" : "warning"}">${statusLabel}</span>
+        <h1>${escapeHtml(title)}</h1>
+        <p class="muted">@${escapeHtml(profile.handle || "usuario")} · ${escapeHtml(profile.displayName || "")}</p>
+
+        <div class="restricted-box ${isBanned ? "danger" : "warning"}">
+          <strong>Motivo informado pela moderação</strong>
+          <p>${escapeHtml(reason)}</p>
+          ${
+            !isBanned
+              ? (() => {
+                  const untilRaw = profile.suspendedUntil;
+                  const untilDate = untilRaw
+                    ? untilRaw.toDate
+                      ? untilRaw.toDate()
+                      : new Date(untilRaw)
+                    : null;
+                  if (untilDate && !Number.isNaN(untilDate.getTime())) {
+                    return `<p class="small" style="color:var(--warning,#f59e0b);font-weight:600;margin:4px 0;">Prazo da suspensão: até ${escapeHtml(untilDate.toLocaleString("pt-BR"))}</p>`;
+                  }
+                  return `<p class="small muted" style="margin:4px 0;">Prazo da suspensão: indeterminado</p>`;
+                })()
+              : ""
+          }
+          ${
+            Number(profile.warningsCount || 0) > 0 || profile.lastWarningReason
+              ? `<div class="restricted-warning-box">
+                  <strong>Advertências registradas: ${Math.max(1, Number(profile.warningsCount || 0))}</strong>
+                  ${profile.lastWarningReason ? `<div class="small">Último aviso: ${escapeHtml(profile.lastWarningReason)}</div>` : ""}
+                </div>`
+              : ""
+          }
+          <small class="muted">Enquanto a restrição estiver ativa, você não poderá publicar, comentar, curtir ou enviar mensagens.</small>
+        </div>
+
+        ${
+          latest
+            ? `
+          <div class="restricted-box appeal-status-${stMeta.cls}">
+            <div class="restricted-appeal-head">
+              <strong>Sua última apelação (${latest.actionType === "BAN" ? "Banimento" : "Suspensão"})</strong>
+              <span class="restricted-pill ${stMeta.cls}">${stMeta.label}</span>
+            </div>
+            <p class="small">${escapeHtml(latest.appealMessage || "")}</p>
+            ${
+              latest.adminResponse
+                ? `<div class="restricted-response"><strong>Resposta da moderação:</strong> ${escapeHtml(latest.adminResponse)}</div>`
+                : `<small class="muted">Sua contestação está na fila da equipe administrativa.</small>`
+            }
+          </div>
+        `
+            : ""
+        }
+
+        ${
+          !hasPending
+            ? `
+          <form id="moderation-appeal-form" class="restricted-form">
+            <strong>Fazer apelação</strong>
+            <p class="small muted">Discorda do motivo informado? Explique claramente por que sua conta deve ser reativada.</p>
+            <textarea id="appeal-message-input" rows="4" minlength="10" maxlength="1000" required placeholder="Conte por que você discorda da suspensão ou banimento…"></textarea>
+            <button type="submit" class="btn-primary btn-block">Enviar apelação</button>
+          </form>
+        `
+            : ""
+        }
+
+        <div class="restricted-actions">
+          <button type="button" class="btn-outline btn-block" data-action="logout">Sair da conta</button>
+        </div>
+      </div>
+    </div>
+  `;
 }

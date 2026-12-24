@@ -1,9 +1,12 @@
 package com.example.ui.screens.menu
 
 import android.content.Intent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,34 +15,43 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
-import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PrivacyTip
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SupervisorAccount
 import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -69,6 +81,8 @@ import com.example.data.SupportTicket
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.UserSettings
+import com.example.data.formatRelativeTime
+import com.example.data.supportProtocolCode
 import com.example.ui.ZuppyViewModel
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.VerifiedBadge
@@ -77,10 +91,16 @@ import com.example.ui.components.ZuppyMediaImage
 import com.example.ui.components.ZuppyWordmark
 import com.example.ui.screens.NewSupportTicketDialog
 import com.example.ui.screens.SupportChatScreen
+import com.example.ui.screens.SupportStatusPill
 import com.example.ui.screens.SupportTicketListCard
 import com.example.ui.theme.ZuppyAmber
+import com.example.ui.theme.ZuppyBlueGray
+import com.example.ui.theme.ZuppyBrandBrush
+import com.example.ui.theme.ZuppyCardBorder
 import com.example.ui.theme.ZuppyCoral
 import com.example.ui.theme.ZuppyMint
+import com.example.ui.theme.ZuppyNeonBlue
+import com.example.ui.theme.ZuppyPink
 import com.example.ui.theme.ZuppyViolet
 
 @Composable
@@ -419,13 +439,23 @@ fun HelpSupportScreen(
     viewModel: ZuppyViewModel,
     onBack: () -> Unit,
     onOpenTerms: () -> Unit = {},
-    onOpenPrivacy: () -> Unit = {}
+    onOpenPrivacy: () -> Unit = {},
+    onOpenGuidelines: () -> Unit = {},
+    onOpenSecurity: () -> Unit = {},
+    openNewTicketOnStart: Boolean = false,
+    onConsumeOpenNewTicket: () -> Unit = {}
 ) {
-    var reportText by remember { mutableStateOf("") }
-    var reportCategory by remember { mutableStateOf("BUG") }
+    var searchQuery by remember { mutableStateOf("") }
     var expandedTopic by remember { mutableStateOf<String?>(null) }
     var showNewTicketDialog by remember { mutableStateOf(false) }
     var activeSupportTicketId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(openNewTicketOnStart) {
+        if (openNewTicketOnStart) {
+            showNewTicketDialog = true
+            onConsumeOpenNewTicket()
+        }
+    }
 
     val supportTicketsState by viewModel.userSupportTicketsState.collectAsStateWithLifecycle()
     val activeSupportMessagesState by viewModel.activeSupportMessagesState.collectAsStateWithLifecycle()
@@ -435,6 +465,11 @@ fun HelpSupportScreen(
         activeSupportTicketId?.let { id -> supportTickets.firstOrNull { it.id == id } }
     }
     val unreadSupportCount = remember(supportTickets) { supportTickets.count { it.unreadByUser } }
+    val openTicket = remember(supportTickets) {
+        supportTickets.firstOrNull {
+            it.status == "OPEN" || it.status == "IN_PROGRESS" || it.status == "WAITING_USER"
+        }
+    }
 
     LaunchedEffect(pendingTicketId, supportTickets.size) {
         val targetId = pendingTicketId ?: return@LaunchedEffect
@@ -465,8 +500,14 @@ fun HelpSupportScreen(
             onSendMessage = { text ->
                 viewModel.sendSupportMessage(activeTicket, text, asAdmin = false)
             },
+            onSendMessageWithAttachment = { text, attachmentDataUrl ->
+                viewModel.sendSupportMessage(activeTicket, text, asAdmin = false, attachmentDataUrl = attachmentDataUrl)
+            },
             onChangeStatus = { status ->
                 viewModel.updateSupportTicketStatus(activeTicket, status, asAdmin = false)
+            },
+            onRateTicket = { rating, feedback ->
+                viewModel.rateSupportTicket(activeTicket, rating, feedback)
             }
         )
         return
@@ -480,62 +521,321 @@ fun HelpSupportScreen(
                 viewModel.createSupportTicket(subject, category, message) { created ->
                     activeSupportTicketId = created.id
                 }
+            },
+            onSubmitWithAttachment = { subject, category, message, attachmentDataUrl ->
+                showNewTicketDialog = false
+                viewModel.createSupportTicket(subject, category, message, attachmentDataUrl) { created ->
+                    activeSupportTicketId = created.id
+                }
             }
         )
     }
 
-    val topics = listOf(
-        "Central de ajuda" to "No Zuppy você controla privacidade, salvos, favoritos, tema claro/escuro e segurança em tempo real.",
-        "Diretrizes da comunidade" to "Respeite outros membros. Assédio, spam, fraude ou conteúdo ilegal resultam em remoção imediata pela moderação.",
-        "Termos de uso" to "OPEN_TERMS",
-        "Política de privacidade" to "OPEN_PRIVACY"
-    )
+    val faqs = remember {
+        listOf(
+            "Como recuperar ou proteger minha conta?" to
+                "Acesse Menu > Segurança para revisar sua conta e sessões. Nunca compartilhe sua senha ou código de verificação com ninguém.",
+            "Como denunciar uma publicação, mensagem ou perfil?" to
+                "Toque no menu de opções da publicação, perfil ou conversa e escolha Relatar/Denunciar. Você também pode abrir um atendimento no chat abaixo.",
+            "Como funcionam os selos de verificação?" to
+                "O selo azul identifica contas verificadas da comunidade e criadores. O selo dourado é exclusivo da conta oficial da Zuppy e da equipe.",
+            "Como gerenciar minha privacidade e bloqueios?" to
+                "Em Menu > Privacidade você controla visibilidade de status online, conta privada e usuários bloqueados em tempo real.",
+            "Como enviar uma captura de tela para o suporte?" to
+                "Toque em \"Iniciar atendimento por chat\", escolha a categoria e use o botão \"Anexar captura de tela\" para enviar a imagem com segurança."
+        )
+    }
+    val filteredFaqs = remember(searchQuery, faqs) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) faqs
+        else faqs.filter { (question, answer) ->
+            question.lowercase().contains(q) || answer.lowercase().contains(q)
+        }
+    }
+
+    val unreadSummaryText = when (unreadSupportCount) {
+        0 -> "Nenhuma resposta nova no momento"
+        1 -> "1 conversa com nova resposta da equipe"
+        else -> "$unreadSupportCount conversas com novas respostas da equipe"
+    }
 
     MenuTopBar(title = "Ajuda e suporte", onBack = onBack)
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0E24))
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 1. Search Help
         item {
-            Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Rounded.SupportAgent, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Chat com o Suporte Zuppy",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = if (unreadSupportCount > 0) {
-                                    "$unreadSupportCount conversa(s) com nova resposta da equipe"
-                                } else {
-                                    "Converse diretamente com nossa equipe sobre qualquer problema."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (unreadSupportCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Buscar ajuda", color = ZuppyBlueGray) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = ZuppyNeonBlue) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Limpar busca", tint = ZuppyBlueGray)
                         }
                     }
-                    Button(
-                        onClick = { showNewTicketDialog = true },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("help_start_support_chat_button")
-                    ) {
-                        Icon(Icons.Rounded.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Iniciar atendimento por chat")
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = ZuppyNeonBlue,
+                    unfocusedBorderColor = ZuppyCardBorder,
+                    focusedContainerColor = Color(0xFF131936),
+                    unfocusedContainerColor = Color(0xFF131936),
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("help_search_input")
+            )
+        }
+
+        // 2. FAQs & Most Accessed Help Articles
+        item { MenuSectionLabel("Perguntas frequentes") }
+        if (filteredFaqs.isEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xFF131936),
+                    border = BorderStroke(1.dp, ZuppyCardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Nenhum artigo encontrado para \"$searchQuery\". Inicie uma conversa com o suporte abaixo se precisar de ajuda.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ZuppyBlueGray,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        } else {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFF131936),
+                    border = BorderStroke(1.dp, ZuppyCardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        filteredFaqs.forEachIndexed { idx, (question, answer) ->
+                            val isExpanded = expandedTopic == question
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        expandedTopic = if (isExpanded) null else question
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(ZuppyViolet.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                                            contentDescription = null,
+                                            tint = ZuppyNeonBlue,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = question,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                        contentDescription = if (isExpanded) "Recolher" else "Expandir",
+                                        tint = ZuppyBlueGray
+                                    )
+                                }
+                                if (isExpanded) {
+                                    Text(
+                                        text = answer,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFC8D3F0),
+                                        modifier = Modifier.padding(start = 46.dp, top = 8.dp, end = 4.dp)
+                                    )
+                                }
+                            }
+                            if (idx < filteredFaqs.lastIndex) {
+                                HorizontalDivider(color = ZuppyCardBorder)
+                            }
+                        }
                     }
                 }
             }
         }
+
+        // 3. Unified Support Chat Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color(0xFF131936),
+                border = BorderStroke(
+                    width = if (unreadSupportCount > 0) 1.5.dp else 1.dp,
+                    color = if (unreadSupportCount > 0) ZuppyPink else ZuppyCardBorder
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(ZuppyBrandBrush),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SupportAgent,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Chat com o Suporte Zuppy",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = unreadSummaryText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (unreadSupportCount > 0) ZuppyPink else ZuppyBlueGray
+                            )
+                        }
+                        if (unreadSupportCount > 0) {
+                            Surface(
+                                shape = CircleShape,
+                                color = ZuppyPink
+                            ) {
+                                Text(
+                                    text = unreadSupportCount.coerceAtMost(99).toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Active open conversation quick resume card
+                    if (openTicket != null) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF192146),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (openTicket.unreadByUser) ZuppyPink.copy(alpha = 0.7f) else ZuppyNeonBlue.copy(alpha = 0.35f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    activeSupportTicketId = openTicket.id
+                                    viewModel.selectSupportTicket(openTicket, asAdmin = false)
+                                }
+                                .testTag("help_continue_open_ticket_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    SupportStatusPill(status = openTicket.status)
+                                    Text(
+                                        text = "${supportProtocolCode(openTicket.id)} · ${formatRelativeTime(openTicket.updatedAt ?: openTicket.createdAt)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ZuppyBlueGray
+                                    )
+                                }
+                                Text(
+                                    text = openTicket.subject,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = buildString {
+                                        if (openTicket.lastSenderRole == "ADMIN") append("Suporte: ")
+                                        append(openTicket.lastMessageText.ifBlank { "Toque para continuar o atendimento." })
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFC8D3F0),
+                                    maxLines = 2
+                                )
+                                Text(
+                                    text = "Toque para continuar esta conversa",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ZuppyNeonBlue
+                                )
+                            }
+                        }
+                    }
+
+                    // 4. Primary CTA
+                    Button(
+                        onClick = { showNewTicketDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.Transparent,
+                            contentColor = Color.White
+                        ),
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(ZuppyBrandBrush)
+                            .testTag("help_start_support_chat_button")
+                    ) {
+                        Icon(Icons.Rounded.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Iniciar atendimento por chat", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // Previous / all support tickets list
         if (supportTickets.isNotEmpty()) {
-            item { MenuSectionLabel("Meus atendimentos (${supportTickets.size})") }
+            val sectionTitle = if (supportTickets.size == 1) {
+                "Meu atendimento (1)"
+            } else {
+                "Meus atendimentos (${supportTickets.size})"
+            }
+            item { MenuSectionLabel(sectionTitle) }
             items(supportTickets, key = { it.id }) { ticket ->
                 SupportTicketListCard(
                     ticket = ticket,
@@ -547,72 +847,64 @@ fun HelpSupportScreen(
                 )
             }
         }
-        item {
-            Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(if (reportCategory == "BUG") Icons.Rounded.BugReport else Icons.Rounded.Flag, null, tint = ZuppyCoral)
-                        Text("Denunciar um problema ou informar erro", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = reportCategory == "BUG", onClick = { reportCategory = "BUG" }, label = { Text("Informar erro") })
-                        FilterChip(selected = reportCategory == "PROBLEM", onClick = { reportCategory = "PROBLEM" }, label = { Text("Denunciar problema") })
-                    }
-                    OutlinedTextField(
-                        value = reportText,
-                        onValueChange = { if (it.length <= 280) reportText = it },
-                        label = { Text("Descreva o ocorrido") },
-                        minLines = 3,
-                        modifier = Modifier.fillMaxWidth().testTag("help_report_input")
-                    )
-                    Button(
-                        onClick = {
-                            val prefix = if (reportCategory == "BUG") "[ERRO] " else "[PROBLEMA] "
-                            viewModel.submitReport("USER", viewModel.currentUserId, prefix + reportText.trim())
-                            reportText = ""
-                        },
-                        enabled = reportText.trim().length >= 5,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                    ) { Text("Enviar para equipe Zuppy") }
-                }
-            }
-        }
-        item { MenuSectionLabel("Central de ajuda e políticas") }
+
+        // 5. Shortcuts to Terms, Privacy, Community Guidelines, Security
+        item { MenuSectionLabel("Documentos e segurança") }
         item {
             MenuGroupCard {
-                topics.forEachIndexed { idx, (title, body) ->
-                    val icon = when (idx) {
-                        0 -> Icons.AutoMirrored.Rounded.HelpOutline
-                        1 -> Icons.Rounded.Gavel
-                        2 -> Icons.Rounded.Description
-                        else -> Icons.Rounded.PrivacyTip
-                    }
-                    MenuNavRow(
-                        icon = icon,
-                        title = title,
-                        subtitle = when (body) {
-                            "OPEN_TERMS" -> "Abrir documento completo dos Termos de Uso"
-                            "OPEN_PRIVACY" -> "Abrir Política de Privacidade (LGPD)"
-                            else -> if (expandedTopic == title) "Toque para recolher" else "Toque para ler"
-                        },
-                        accent = ZuppyViolet
-                    ) {
-                        when (body) {
-                            "OPEN_TERMS" -> onOpenTerms()
-                            "OPEN_PRIVACY" -> onOpenPrivacy()
-                            else -> expandedTopic = if (expandedTopic == title) null else title
-                        }
-                    }
-                    if (expandedTopic == title && body != "OPEN_TERMS" && body != "OPEN_PRIVACY") {
-                        Text(
-                            text = body,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 70.dp, end = 16.dp, bottom = 12.dp)
-                        )
-                    }
-                    if (idx < topics.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                MenuNavRow(
+                    icon = Icons.Rounded.Description,
+                    title = "Termos de Uso",
+                    subtitle = "Regras de uso e direitos na plataforma",
+                    accent = ZuppyNeonBlue,
+                    onClick = onOpenTerms
+                )
+                HorizontalDivider(color = ZuppyCardBorder)
+                MenuNavRow(
+                    icon = Icons.Rounded.PrivacyTip,
+                    title = "Política de Privacidade",
+                    subtitle = "Como seus dados são protegidos (LGPD)",
+                    accent = ZuppyViolet,
+                    onClick = onOpenPrivacy
+                )
+                HorizontalDivider(color = ZuppyCardBorder)
+                MenuNavRow(
+                    icon = Icons.Rounded.Gavel,
+                    title = "Diretrizes da Comunidade",
+                    subtitle = "Convivência segura e moderação",
+                    accent = ZuppyPink,
+                    onClick = onOpenGuidelines
+                )
+                HorizontalDivider(color = ZuppyCardBorder)
+                MenuNavRow(
+                    icon = Icons.Rounded.Security,
+                    title = "Segurança",
+                    subtitle = "Proteja sua conta e sua privacidade",
+                    accent = ZuppyNeonBlue,
+                    onClick = onOpenSecurity
+                )
+            }
+        }
+
+        // Safety reminder footer
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = ZuppyNeonBlue.copy(alpha = 0.08f),
+                border = BorderStroke(0.5.dp, ZuppyNeonBlue.copy(alpha = 0.25f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Rounded.Security, contentDescription = null, tint = ZuppyNeonBlue, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "A equipe Zuppy nunca pedirá sua senha, código de verificação ou dados bancários completos.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFD6E2FF)
+                    )
                 }
             }
         }
@@ -641,15 +933,10 @@ fun AboutZuppyScreen(
                     ZuppyWordmark()
                     Text("Versão 1.0 · Android", style = MaterialTheme.typography.labelLarge, color = ZuppyMint)
                     Text(
-                        text = "Zuppy é uma rede social moderna criada para compartilhar momentos, vídeos curtos, conversas privadas e conexões autênticas com segurança e identidade própria.",
+                        text = "A Zuppy é uma rede social moderna criada para compartilhar momentos, vídeos curtos, conversas privadas e conexões autênticas com segurança e identidade própria.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "Conta conectada: ${viewModel.currentUser.email.orEmpty()}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

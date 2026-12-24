@@ -96,7 +96,10 @@ object AdminAnalytics {
         val cutoff7d = nowMs - 7L * DAY_MS
         val cutoff30d = nowMs - 30L * DAY_MS
 
-        val activeUsers = users.count { !it.suspended && !it.banned && (it.online || (it.updatedAt?.toDate()?.time ?: 0L) >= cutoff7d) }
+        val activeUsers = users.count {
+            val lastActivity = maxOf(it.lastSeenAt?.toDate()?.time ?: 0L, it.updatedAt?.toDate()?.time ?: 0L)
+            !it.suspended && !it.banned && (it.isCurrentlyOnline(nowMs) || lastActivity >= cutoff7d)
+        }
         val newUsers7d = users.count { (it.createdAt?.toDate()?.time ?: 0L) >= cutoff7d }
         val newUsers30d = users.count { (it.createdAt?.toDate()?.time ?: 0L) >= cutoff30d }
         val verifiedUsers = users.count { it.activeBadgeType() != null }

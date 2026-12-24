@@ -19,15 +19,22 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,8 +42,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.remember
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.example.data.AppNotification
 import com.example.data.UiState
 import com.example.data.formatRelativeTime
@@ -44,11 +57,15 @@ import com.example.ui.ZuppyViewModel
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.example.ui.theme.ZuppyAmber
+import com.example.ui.theme.ZuppyBrandBrush
 import com.example.ui.theme.ZuppyCoral
 import com.example.ui.theme.ZuppyMint
 import com.example.ui.theme.ZuppyViolet
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotificationsScreen(
     viewModel: ZuppyViewModel,
@@ -57,11 +74,44 @@ fun NotificationsScreen(
 ) {
     val state by viewModel.notificationsState.collectAsStateWithLifecycle()
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
+    val followsState by viewModel.followsState.collectAsStateWithLifecycle()
     val notifications = (state as? UiState.Success)?.data.orEmpty()
-    val verifiedBadgeMap = remember(usersState) {
-        com.example.data.buildVerifiedBadgeMap((usersState as? UiState.Success)?.data.orEmpty())
+    val allUsers = (usersState as? UiState.Success)?.data.orEmpty()
+    val follows = (followsState as? UiState.Success)?.data.orEmpty()
+    val verifiedBadgeMap = remember(allUsers) {
+        com.example.data.buildVerifiedBadgeMap(allUsers)
+    }
+    val unreadLikes = remember(notifications) { notifications.count { !it.read && it.type == "LIKE" } }
+    val unreadComments = remember(notifications) { notifications.count { !it.read && (it.type == "COMMENT" || it.type == "REPLY") } }
+    val unreadFollows = remember(notifications) { notifications.count { !it.read && it.type == "FOLLOW" } }
+    val unreadMessages = remember(notifications) { notifications.count { !it.read && it.type == "MESSAGE" } }
+    val unreadTotal = remember(notifications) { notifications.count { !it.read } }
+
+    var selectedCategory by remember { mutableIntStateOf(0) } // 0=Todas, 1=Curtidas, 2=Comentários, 3=Seguidores, 4=Mensagens
+    val filteredNotifications = remember(notifications, selectedCategory) {
+        when (selectedCategory) {
+            1 -> notifications.filter { it.type == "LIKE" }
+            2 -> notifications.filter { it.type == "COMMENT" || it.type == "REPLY" }
+            3 -> notifications.filter { it.type == "FOLLOW" }
+            4 -> notifications.filter { it.type == "MESSAGE" }
+            else -> notifications
+        }
     }
 
+    var isRefreshing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = {
+            scope.launch {
+                isRefreshing = true
+                delay(550)
+                isRefreshing = false
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 100.dp)
@@ -74,8 +124,27 @@ fun NotificationsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Notificações", style = MaterialTheme.typography.headlineMedium)
-                if (notifications.any { !it.read }) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Notificações", style = MaterialTheme.typography.headlineMedium)
+                    if (unreadTotal > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = ZuppyCoral
+                        ) {
+                            Text(
+                                text = if (unreadTotal > 99) "99+" else unreadTotal.toString(),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                if (unreadTotal > 0) {
                     TextButton(onClick = { viewModel.markAllNotificationsRead() }) {
                         Text("Marcar lidas")
                     }
@@ -83,7 +152,84 @@ fun NotificationsScreen(
             }
         }
 
-        if (notifications.isEmpty()) {
+        if (unreadLikes > 0 || unreadComments > 0 || unreadFollows > 0) {
+            item(key = "notif_summary_counters") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = ZuppyCoral.copy(alpha = 0.14f),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(Icons.Rounded.Favorite, null, tint = ZuppyCoral, modifier = Modifier.size(16.dp))
+                            Text("$unreadLikes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = ZuppyCoral)
+                            Text("Curtidas", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = ZuppyMint.copy(alpha = 0.14f),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(Icons.Rounded.ChatBubble, null, tint = ZuppyMint, modifier = Modifier.size(16.dp))
+                            Text("$unreadComments", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = ZuppyMint)
+                            Text("Comentários", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = ZuppyViolet.copy(alpha = 0.14f),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(Icons.Rounded.PersonAdd, null, tint = ZuppyViolet, modifier = Modifier.size(16.dp))
+                            Text("$unreadFollows", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = ZuppyViolet)
+                            Text("Seguidores", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "notif_filter_chips") {
+            val chips = listOf(
+                if (unreadTotal > 0) "Todas ($unreadTotal)" else "Todas",
+                if (unreadLikes > 0) "Curtidas ($unreadLikes)" else "Curtidas",
+                if (unreadComments > 0) "Comentários ($unreadComments)" else "Comentários",
+                if (unreadFollows > 0) "Seguidores ($unreadFollows)" else "Seguidores",
+                if (unreadMessages > 0) "Mensagens ($unreadMessages)" else "Mensagens"
+            )
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(chips.size, key = { it }) { idx ->
+                    FilterChip(
+                        selected = selectedCategory == idx,
+                        onClick = { selectedCategory = idx },
+                        label = { Text(chips[idx]) },
+                        modifier = Modifier.testTag("notif_filter_chip_$idx")
+                    )
+                }
+            }
+        }
+
+        if (filteredNotifications.isEmpty()) {
             item(key = "empty_notif") {
                 EmptyStateCard(
                     icon = Icons.Rounded.Notifications,
@@ -93,7 +239,7 @@ fun NotificationsScreen(
                 )
             }
         } else {
-            items(notifications, key = { it.id }) { notif ->
+            items(filteredNotifications, key = { it.id }) { notif ->
                 val (icon, tint) = notificationStyle(notif.type)
                 Surface(
                     modifier = Modifier
@@ -160,6 +306,48 @@ fun NotificationsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        if (notif.type == "FOLLOW" && notif.actorId.isNotBlank() && notif.actorId != viewModel.currentUserId) {
+                            val actorProfile = allUsers.firstOrNull { it.uid.ifBlank { it.id } == notif.actorId }
+                            val actorFollowsMe = follows.any {
+                                it.followerId == notif.actorId && it.targetId == viewModel.currentUserId
+                            }
+                            val iFollowActor = follows.any {
+                                it.followerId == viewModel.currentUserId && it.targetId == notif.actorId
+                            }
+                            if (actorProfile != null && (actorFollowsMe || iFollowActor)) {
+                                if (iFollowActor) {
+                                    TextButton(
+                                        onClick = { viewModel.toggleFollow(actorProfile, true) },
+                                        modifier = Modifier.testTag("notif_follow_action_${notif.actorId}")
+                                    ) {
+                                        Text(
+                                            text = "Seguindo",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                } else if (actorFollowsMe) {
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(ZuppyBrandBrush)
+                                            .clickable { viewModel.toggleFollow(actorProfile, false) }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                            .testTag("notif_follow_action_${notif.actorId}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Seguir de volta",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         if (!notif.read) {
                             Box(
                                 modifier = Modifier
@@ -173,6 +361,7 @@ fun NotificationsScreen(
             }
         }
     }
+    }
 }
 
 private fun notificationStyle(type: String): Pair<ImageVector, Color> = when (type) {
@@ -182,5 +371,6 @@ private fun notificationStyle(type: String): Pair<ImageVector, Color> = when (ty
     "TAG" -> Icons.Rounded.AlternateEmail to ZuppyAmber
     "MESSAGE" -> Icons.Rounded.Forum to ZuppyMint
     "STORY_MENTION" -> Icons.Rounded.AutoAwesome to ZuppyCoral
+    "MODERATION" -> Icons.Rounded.Gavel to ZuppyAmber
     else -> Icons.Rounded.Notifications to ZuppyViolet
 }

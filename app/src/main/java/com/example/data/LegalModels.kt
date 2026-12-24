@@ -14,6 +14,8 @@ import java.util.Locale
 enum class LegalDocId(val id: String, val defaultTitle: String) {
     TERMS_OF_USE("terms_of_use", "Termos de Uso"),
     PRIVACY_POLICY("privacy_policy", "Política de Privacidade"),
+    COMMUNITY_GUIDELINES("community_guidelines", "Diretrizes da Comunidade"),
+    COOKIES_POLICY("cookies_policy", "Política de Cookies"),
     ABOUT_ZUPPY("about_zuppy", "Sobre o Zuppy");
 
     companion object {
@@ -289,13 +291,42 @@ object DefaultLegalDocuments {
     val appFeatures: List<String> = listOf(
         "Feed de publicações",
         "Stories",
-        "Zuppy Reels",
+        "Zuppy Vídeos",
+        "Enquetes",
         "Mensagens privadas",
         "Curtidas e comentários",
         "Seguidores",
         "Explorar conteúdos",
         "Perfis personalizados"
     )
+
+    private val personalEmailDomains = setOf(
+        "gmail.com", "googlemail.com", "hotmail.com", "outlook.com",
+        "live.com", "yahoo.com", "yahoo.com.br", "icloud.com",
+        "uol.com.br", "bol.com.br", "terra.com.br"
+    )
+
+    fun isConfirmedPublicValue(raw: String): Boolean {
+        val clean = raw.trim()
+        return clean.isNotBlank() && !clean.contains("[PENDENTE", ignoreCase = true)
+    }
+
+    /** Only returns true for officially confirmed non-personal institutional emails. */
+    fun isInstitutionalEmail(raw: String): Boolean {
+        if (!isConfirmedPublicValue(raw)) return false
+        val email = raw.trim().lowercase(Locale.ROOT)
+        val atIdx = email.indexOf('@')
+        if (atIdx <= 0 || atIdx >= email.lastIndex) return false
+        val domain = email.substring(atIdx + 1)
+        return domain.contains('.') && domain !in personalEmailDomains
+    }
+
+    /** Only exposes CNPJ publicly — never displays natural-person CPFs. */
+    fun isSafePublicCnpj(raw: String): Boolean {
+        if (!isConfirmedPublicValue(raw)) return false
+        val digits = raw.filter { it.isDigit() }
+        return digits.length == 14
+    }
 
     val termsOfUse: LegalDocument = LegalDocument(
         id = LegalDocId.TERMS_OF_USE.id,
@@ -339,7 +370,7 @@ Você tem o dever de:
 - Não utilizar automações abusivas, scraping ou tentativas de acesso indevido ao painel administrativo.
 
 5. Regras para publicações, fotos e vídeos
-Ao publicar fotos, carrosséis, Stories ou Zuppy Reels, você declara ser titular dos direitos autorais ou possuir autorização legal para compartilhar aquele conteúdo.
+Ao publicar fotos, carrosséis, Stories ou Zuppy Vídeos, você declara ser titular dos direitos autorais ou possuir autorização legal para compartilhar aquele conteúdo.
 Você continua titular dos seus conteúdos, concedendo ao Zuppy licença não exclusiva e limitada apenas ao necessário para exibir, armazenar e distribuir o conteúdo dentro da plataforma conforme suas configurações de privacidade.
 
 6. Regras para comentários e mensagens
@@ -473,6 +504,73 @@ Encarregado (DPO) / canal formal de privacidade: [PENDENTE: E-mail dedicado do E
         """.trimIndent()
     )
 
+    val communityGuidelines: LegalDocument = LegalDocument(
+        id = LegalDocId.COMMUNITY_GUIDELINES.id,
+        docId = LegalDocId.COMMUNITY_GUIDELINES.id,
+        title = "Diretrizes da Comunidade",
+        version = "1.0",
+        versionNumber = 1L,
+        summary = "Princípios de respeito, segurança e boa convivência para manter o Zuppy acolhedor para todas as pessoas.",
+        changelog = "Versão oficial das Diretrizes da Comunidade do Zuppy.",
+        requiresReacceptance = false,
+        appName = "Zuppy",
+        copyrightText = "© Zuppy. Todos os direitos reservados.",
+        content = """
+1. Nosso compromisso
+O Zuppy foi criado para conectar pessoas com respeito, autenticidade e segurança. Estas diretrizes valem para publicações, Stories, Zuppy Vídeos, enquetes, comentários, perfis e mensagens privadas.
+
+2. Respeito e boa convivência
+Trate todas as pessoas com cordialidade. Não são permitidos discursos de ódio, ameaças, perseguição, intimidação, assédio ou ataques baseados em características pessoais.
+
+3. Conteúdo autêntico e seguro
+Publique apenas conteúdos seus ou que você tenha autorização para compartilhar. É proibido publicar conteúdo ilegal, violência extrema, exploração infantil ou exposição de dados pessoais de terceiros sem consentimento.
+
+4. Combate a spam, golpes e fraudes
+Não são tolerados perfis falsos, tentativas de golpe, phishing, links maliciosos, envio repetitivo de mensagens não solicitadas ou manipulação enganosa de métricas e enquetes.
+
+5. Proteção de contas jovens e supervisão
+O Zuppy adota medidas de cuidado para contas jovens e oferece controles de privacidade e supervisão familiar quando aplicável, ajudando a construir um ambiente mais seguro.
+
+6. Privacidade e controle do usuário
+Você pode definir se sua conta é pública ou privada, controlar quem envia mensagens ou comenta em suas publicações, ocultar Stories, restringir e bloquear contas a qualquer momento.
+
+7. Denúncias e moderação responsável
+Encontrou algo que viola estas regras? Use a opção de denúncia diretamente no aplicativo. Nossa equipe analisa cada caso com seriedade e registra todas as medidas em auditoria interna, podendo ocultar conteúdos, emitir advertências, suspender ou banir contas em caso de violação.
+
+8. Recursos e apelações
+Se você acreditar que uma medida administrativa foi aplicada por engano em sua conta, poderá enviar uma apelação diretamente pela tela de aviso da conta para nova revisão da equipe.
+        """.trimIndent()
+    )
+
+    val cookiesPolicy: LegalDocument = LegalDocument(
+        id = LegalDocId.COOKIES_POLICY.id,
+        docId = LegalDocId.COOKIES_POLICY.id,
+        title = "Política de Cookies",
+        version = "1.0",
+        versionNumber = 1L,
+        summary = "Explicação clara sobre armazenamento local no aplicativo Zuppy e ausência de rastreamento publicitário.",
+        changelog = "Versão oficial da Política de Cookies e Armazenamento Local do Zuppy.",
+        requiresReacceptance = false,
+        appName = "Zuppy",
+        copyrightText = "© Zuppy. Todos os direitos reservados.",
+        content = """
+1. O Zuppy usa cookies no aplicativo Android?
+Como aplicativo Android nativo, o Zuppy não utiliza cookies de navegador nem redes de rastreamento para publicidade comportamental.
+
+2. Armazenamento local estritamente necessário
+O aplicativo utiliza apenas o armazenamento privado do próprio aparelho para manter preferências essenciais de funcionamento, como tema claro ou escuro, ícone de preferência visual e continuidade temporária do login seguro com sua Conta Google.
+
+3. Sem venda de dados nem anúncios invasivos
+O Zuppy não vende seus dados pessoais, não exibe rastreadores de anúncios de terceiros e não compartilha seu histórico interno para segmentação publicitária externa.
+
+4. Seus controles e preferências
+Você pode alterar suas preferências de privacidade e aparência diretamente nas configurações do aplicativo ou limpar os dados locais do Zuppy nas configurações do sistema Android.
+
+5. Atualizações desta política
+Sempre que novas tecnologias ou versões web passarem a usar cookies essenciais, esta política será atualizada de forma clara e transparente dentro do aplicativo.
+        """.trimIndent()
+    )
+
     val aboutZuppy: LegalDocument = LegalDocument(
         id = LegalDocId.ABOUT_ZUPPY.id,
         docId = LegalDocId.ABOUT_ZUPPY.id,
@@ -480,9 +578,9 @@ Encarregado (DPO) / canal formal de privacidade: [PENDENTE: E-mail dedicado do E
         version = "1.0",
         versionNumber = 1L,
         appName = "Zuppy",
-        summary = "O Zuppy é uma rede social criada para conectar pessoas, compartilhar momentos, publicar fotos e vídeos, descobrir novos conteúdos e conversar com amigos.",
-        content = "O Zuppy é uma rede social criada para conectar pessoas, compartilhar momentos, publicar fotos e vídeos, descobrir novos conteúdos e conversar com amigos.",
-        changelog = "Versão institucional inicial com recursos oficiais do aplicativo Android.",
+        summary = "A rede social feita para você compartilhar momentos, descobrir conteúdos e conversar com quem importa.",
+        content = "A Zuppy é uma rede social criada para conectar pessoas, publicar fotos e vídeos, acompanhar stories, participar de enquetes, descobrir novos conteúdos e conversar com amigos em um só lugar.",
+        changelog = "Página institucional oficial do aplicativo Zuppy.",
         requiresReacceptance = false,
         launchDate = PENDING_LAUNCH_DATE,
         contactEmail = REAL_PRINCIPAL_CONTACT,
@@ -490,18 +588,22 @@ Encarregado (DPO) / canal formal de privacidade: [PENDENTE: E-mail dedicado do E
         controllerName = PENDING_CONTROLLER_NAME,
         controllerDocument = PENDING_CONTROLLER_DOCUMENT,
         controllerAddress = PENDING_CONTROLLER_ADDRESS,
-        copyrightText = "© Zuppy — [PENDENTE: Confirmar ano/titular definitivo de direitos autorais]"
+        copyrightText = "© Zuppy. Todos os direitos reservados."
     )
 
     fun defaultMap(): Map<String, LegalDocument> = mapOf(
         LegalDocId.TERMS_OF_USE.id to termsOfUse,
         LegalDocId.PRIVACY_POLICY.id to privacyPolicy,
+        LegalDocId.COMMUNITY_GUIDELINES.id to communityGuidelines,
+        LegalDocId.COOKIES_POLICY.id to cookiesPolicy,
         LegalDocId.ABOUT_ZUPPY.id to aboutZuppy
     )
 
     fun defaultFor(docId: String): LegalDocument = when (docId) {
         LegalDocId.TERMS_OF_USE.id -> termsOfUse
         LegalDocId.PRIVACY_POLICY.id -> privacyPolicy
+        LegalDocId.COMMUNITY_GUIDELINES.id -> communityGuidelines
+        LegalDocId.COOKIES_POLICY.id -> cookiesPolicy
         else -> aboutZuppy
     }
 }

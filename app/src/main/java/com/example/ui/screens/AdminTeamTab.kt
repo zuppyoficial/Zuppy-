@@ -58,6 +58,7 @@ import com.example.data.AdminPermission
 import com.example.data.AdminRole
 import com.example.data.UserProfile
 import com.example.data.formatRelativeTime
+import com.example.data.isCurrentlyOnline
 import com.example.data.roleDisplayName
 import com.example.ui.components.ZuppyAvatar
 import com.example.ui.components.ZuppyPillBadge
@@ -81,6 +82,7 @@ internal fun LazyListScope.adminTeamTab(
     admins: List<AdminRole>,
     invites: List<AdminInvite>,
     users: List<UserProfile>,
+    presenceNowMs: Long = System.currentTimeMillis(),
     onOpenInviteDialog: () -> Unit,
     onSendInviteEmail: (AdminInvite) -> Unit,
     onCancelInvite: (AdminInvite) -> Unit,
@@ -88,6 +90,7 @@ internal fun LazyListScope.adminTeamTab(
     onRequestRemoveMember: (AdminRole) -> Unit,
     onPromoteUser: (UserProfile, String) -> Unit
 ) {
+    val usersByUid = users.associateBy { it.uid.ifBlank { it.id } }
     val isPrincipal = currentAdmin?.isPrincipal == true
     val activeCount = admins.count { it.isActive }
     val pendingInvitesCount = invites.count { it.status == "PENDING" }
@@ -172,7 +175,7 @@ internal fun LazyListScope.adminTeamTab(
                         avatarKey = member.avatarKey,
                         displayName = member.displayName,
                         size = 46.dp,
-                        online = member.isActive
+                        online = usersByUid[member.uid]?.isCurrentlyOnline(presenceNowMs) == true
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(

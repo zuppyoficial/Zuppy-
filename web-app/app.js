@@ -12,6 +12,7 @@ import {
   createSupportTicket,
   deletePost,
   deletePostComment,
+  deleteReel,
   ensureUserProfile,
   getOrCreateChat,
   isPostLikedBy,
@@ -25,6 +26,7 @@ import {
   observeChats,
   observeFollows,
   observeLegalDocuments,
+  observeMyModerationAppeals,
   observeNotifications,
   observePostComments,
   observePosts,
@@ -42,19 +44,28 @@ import {
   replyToStory,
   sendChatMessage,
   sendSupportMessage,
+  setPostPromoted,
+  setUserOnlineStatus,
+  sharePostToUser,
   signInWithGoogle,
   softDeleteChatMessage,
   submitDataRequest,
+  submitModerationAppeal,
   submitReport,
   toggleBlockUser,
   toggleFollow,
+  togglePostCommentLike,
+  togglePostCommentReaction,
   togglePostLike,
   togglePostPinned,
   toggleReelLike,
+  toggleStoryHighlight,
+  incrementPromoViews,
+  incrementPromoClicks,
   updateOwnProfile,
   voteOnPoll
 } from "./data.js";
-import { renderAppShell, renderAuthScreen, renderModal } from "./ui.js";
+import { renderAppShell, renderAuthScreen, renderModal, renderRestrictedScreen } from "./ui.js";
 import { DEFAULT_LEGAL_SUMMARIES } from "./utils.js";
 
 const DRAFT_KEY = "zuppy_web_consent_draft";
@@ -165,11 +176,16 @@ const state = {
   likedReels: {},
   carouselIndex: {},
   activeHashtag: "",
+  feedTab: "for-you",
+  pollsFilter: "all",
+  notifFilter: "all",
+  reactingCommentId: null,
   exploreCategory: "ALL",
   exploreOnlyVerified: false,
   announcements: [],
   dismissedAnnouncementIds: [],
   pollVotesByPost: {},
+  moderationAppeals: [],
   drafts: loadPostDrafts(),
   searchQuery: "",
   modal: null
@@ -290,7 +306,12 @@ function parseHashRoute() {
     return;
   }
   const [segment, param] = hash.split("/");
-  const valid = ["feed", "explorar", "reels", "mensagens", "notificacoes", "perfil"];
+  if (segment === "reels") {
+    state.route = "enquetes";
+    state.profileTargetUid = null;
+    return;
+  }
+  const valid = ["feed", "explorar", "enquetes", "mensagens", "notificacoes", "perfil"];
   if (valid.includes(segment)) {
     state.route = segment;
     state.profileTargetUid = segment === "perfil" && param ? decodeURIComponent(param) : null;
@@ -310,7 +331,27 @@ function navigate(route, param = "") {
   }
 }
 
+let presenceHeartbeatId = null;
+
+function stopPresenceHeartbeat() {
+  if (presenceHeartbeatId) {
+    clearInterval(presenceHeartbeatId);
+    presenceHeartbeatId = null;
+  }
+}
+
+function startPresenceHeartbeat(uid) {
+  stopPresenceHeartbeat();
+  if (!uid) return;
+  presenceHeartbeatId = setInterval(() => {
+    if (document.visibilityState === "visible" && state.authUser?.uid === uid) {
+      setUserOnlineStatus(uid, true);
+    }
+  }, 90_000);
+}
+
 function clearSubscriptions() {
+  stopPresenceHeartbeat();
   unsubs.forEach((fn) => typeof fn === "function" && fn());
   unsubs = [];
   if (chatMsgUnsub) {
@@ -381,12 +422,17 @@ async function hydrateLikeStates(uid) {
 
 function startUserSubscriptions(uid) {
   clearSubscriptions();
+  startPresenceHeartbeat(uid);
 
   unsubs.push(
     observeUsers((users) => {
       state.users = users;
       const freshMe = users.find((u) => u.uid === uid);
       if (freshMe) state.profile = freshMe;
+      render();
+    }),
+    observeMyModerationAppeals(uid, (appeals) => {
+      state.moderationAppeals = appeals;
       render();
     }),
     observePosts(async (posts) => {
@@ -525,9 +571,28 @@ function render() {
   if (!state.authUser || !state.profile) {
     app.className = "";
     app.innerHTML = renderAuthScreen(state);
+  } else if (
+    (state.profile.suspended || state.profile.banned) &&
+    String(state.authUser.email || "").toLowerCase() !== "weslleyizidro0@gmail.com"
+  ) {
+    app.className = "";
+    app.innerHTML = renderRestrictedScreen(state);
   } else {
     app.className = "";
     app.innerHTML = renderAppShell(state);
+    if (state.route === "feed" && Array.isArray(state.posts)) {
+      if (!window.__zuppyTrackedPromoViews) window.__zuppyTrackedPromoViews = new Set();
+      const myUid = state.authUser?.uid || "";
+      state.posts.forEach((p) => {
+        if (!p || !p.promoted || p.authorId === myUid) return;
+        const until = p.promotedUntil ? (p.promotedUntil.toDate ? p.promotedUntil.toDate() : new Date(p.promotedUntil)) : null;
+        if (until && until.getTime() <= Date.now()) return;
+        if (!window.__zuppyTrackedPromoViews.has(p.id)) {
+          window.__zuppyTrackedPromoViews.add(p.id);
+          incrementPromoViews(p.id);
+        }
+      });
+    }
   }
 
   renderModalOnly();
@@ -642,10 +707,15 @@ document.addEventListener("click", async (e) => {
         state.authBusy = true;
         if (!state.authUser) saveConsentDraft();
         render();
+        const previousUid = state.authUser?.uid || "";
         try {
+          if (previousUid) await setUserOnlineStatus(previousUid, false);
           await signInWithGoogle(emailHint);
           state.modal = null;
         } catch (err) {
+          if (previousUid && state.authUser?.uid === previousUid) {
+            setUserOnlineStatus(previousUid, true);
+          }
           const code = err?.code || "";
           if (code === "auth/popup-closed-by-user") {
             toast("Troca de conta cancelada.");
@@ -668,8 +738,10 @@ document.addEventListener("click", async (e) => {
         break;
       }
 
-      case "logout":
+      case "logout": {
+        const previousUid = state.authUser?.uid || "";
         clearSubscriptions();
+        if (previousUid) await setUserOnlineStatus(previousUid, false);
         await logoutUser();
         state.authUser = null;
         state.profile = null;
@@ -681,6 +753,7 @@ document.addEventListener("click", async (e) => {
         state.acceptancesLoaded = false;
         render();
         break;
+      }
 
       case "open-route":
         navigate(el.getAttribute("data-route") || "feed");
@@ -699,7 +772,7 @@ document.addEventListener("click", async (e) => {
         const mode = el.getAttribute("data-mode") || "post";
         state.modal = {
           type: "create-post",
-          mediaKeys: ["rooftop"],
+          mediaKeys: [],
           withPoll: mode === "poll",
           showDrafts: mode === "drafts",
           caption: "",
@@ -855,12 +928,12 @@ document.addEventListener("click", async (e) => {
       }
 
       case "open-create-story":
-        state.modal = { type: "create-story", mediaKey: "rooftop" };
+        state.modal = { type: "create-story", mediaKey: "" };
         renderModalOnly();
         break;
 
       case "select-story-media":
-        state.modal = { ...state.modal, mediaKey: el.getAttribute("data-key") || "rooftop" };
+        state.modal = { ...state.modal, mediaKey: el.getAttribute("data-key") || "" };
         renderModalOnly();
         break;
 
@@ -870,12 +943,12 @@ document.addEventListener("click", async (e) => {
         break;
 
       case "open-create-reel":
-        state.modal = { type: "create-reel", mediaKey: "studio" };
+        state.modal = { type: "create-reel", mediaKey: "" };
         renderModalOnly();
         break;
 
       case "select-reel-media":
-        state.modal = { ...state.modal, mediaKey: el.getAttribute("data-key") || "studio" };
+        state.modal = { ...state.modal, mediaKey: el.getAttribute("data-key") || "" };
         renderModalOnly();
         break;
 
@@ -919,8 +992,107 @@ document.addEventListener("click", async (e) => {
         break;
       }
 
+      case "set-feed-tab": {
+        state.feedTab = el.getAttribute("data-tab") === "following" ? "following" : "for-you";
+        render();
+        break;
+      }
+
+      case "set-polls-filter": {
+        const f = el.getAttribute("data-filter") || "all";
+        state.pollsFilter = ["all", "polls", "debates"].includes(f) ? f : "all";
+        render();
+        break;
+      }
+
+      case "set-notif-filter": {
+        const f = el.getAttribute("data-filter") || "all";
+        state.notifFilter = ["all", "likes", "comments", "follows", "messages"].includes(f) ? f : "all";
+        render();
+        break;
+      }
+
+      case "open-promote-post": {
+        const postId = el.getAttribute("data-id");
+        if (!postId) return;
+        const ok = Boolean(state.profile?.verified) && ["VERIFIED", "CREATOR", "OFFICIAL"].includes(String(state.profile?.badgeType || "VERIFIED").toUpperCase());
+        if (!ok) {
+          toast("Apenas contas verificadas (selo azul ou amarelo) podem promover publicações.");
+          return;
+        }
+        state.modal = { type: "promote-post", postId };
+        renderModalOnly();
+        break;
+      }
+
+      case "stop-post-promotion": {
+        const postId = el.getAttribute("data-id");
+        if (!postId) return;
+        await setPostPromoted(postId, false);
+        state.modal = null;
+        renderModalOnly();
+        toast("Promoção encerrada.");
+        break;
+      }
+
+      case "refresh-view": {
+        toast("Atualizado em tempo real!");
+        render();
+        break;
+      }
+
+      case "toggle-comment-like": {
+        const postId = el.getAttribute("data-post-id");
+        const commentId = el.getAttribute("data-comment-id");
+        const comment = (state.activeComments || []).find((c) => c.id === commentId);
+        if (!postId || !comment) return;
+        await togglePostCommentLike(postId, comment, state.authUser.uid);
+        break;
+      }
+
+      case "toggle-comment-picker": {
+        const commentId = el.getAttribute("data-comment-id");
+        state.reactingCommentId = state.reactingCommentId === commentId ? null : commentId;
+        renderModalOnly();
+        break;
+      }
+
+      case "react-comment": {
+        const postId = el.getAttribute("data-post-id");
+        const commentId = el.getAttribute("data-comment-id");
+        const emoji = el.getAttribute("data-emoji") || "";
+        const comment = (state.activeComments || []).find((c) => c.id === commentId);
+        if (!postId || !comment || !emoji) return;
+        await togglePostCommentReaction(postId, comment, state.authUser.uid, emoji);
+        state.reactingCommentId = null;
+        renderModalOnly();
+        break;
+      }
+
       case "share-post": {
         const postId = el.getAttribute("data-id");
+        if (!postId) return;
+        state.modal = { type: "share-post", postId };
+        renderModalOnly();
+        break;
+      }
+
+      case "send-post-dm": {
+        const postId = el.getAttribute("data-post-id");
+        const targetUid = el.getAttribute("data-uid");
+        const post = state.posts.find((p) => p.id === postId);
+        const targetUser = state.users.find((u) => u.uid === targetUid);
+        if (!post || !targetUser) return;
+        const note = document.getElementById("share-post-note")?.value || "";
+        await sharePostToUser(post, state.profile, targetUser, note);
+        toast(`Publicação enviada para @${targetUser.handle}!`);
+        el.textContent = "Enviado";
+        el.disabled = true;
+        break;
+      }
+
+      case "copy-post-link": {
+        const postId = el.getAttribute("data-id") || "";
         const url = `${window.location.origin}${window.location.pathname}#/feed`;
         if (navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(url);
@@ -928,6 +1100,8 @@ document.addEventListener("click", async (e) => {
         } else {
           toast("Copie o endereço da barra do navegador para compartilhar.");
         }
+        state.modal = null;
+        renderModalOnly();
         break;
       }
 
@@ -937,6 +1111,24 @@ document.addEventListener("click", async (e) => {
         if (!window.confirm("Deseja excluir esta publicação?")) return;
         await deletePost(post);
         toast("Publicação excluída.");
+        break;
+      }
+
+      case "delete-reel": {
+        const reel = state.reels.find((r) => r.id === el.getAttribute("data-id"));
+        if (!reel) return;
+        if (!window.confirm("Deseja excluir este Reel?")) return;
+        await deleteReel(reel);
+        toast("Reel excluído.");
+        break;
+      }
+
+      case "open-post-viewer": {
+        const postId = el.getAttribute("data-id") || "";
+        if (postId) {
+          state.modal = { type: "post-viewer", postId };
+          renderModalOnly();
+        }
         break;
       }
 
@@ -1201,6 +1393,51 @@ document.addEventListener("click", async (e) => {
         renderModalOnly();
         break;
 
+      case "open-profile-qr":
+        state.modal = { type: "profile-qr", uid: el.getAttribute("data-uid") || state.authUser?.uid };
+        renderModalOnly();
+        break;
+
+      case "copy-profile-link": {
+        const url = el.getAttribute("data-url") || "";
+        if (url) {
+          try {
+            await navigator.clipboard.writeText(url);
+            toast("Link do perfil copiado!");
+          } catch {
+            toast("Copie o link exibido acima.");
+          }
+        }
+        break;
+      }
+
+      case "open-creator-insights":
+        state.modal = { type: "creator-insights" };
+        renderModalOnly();
+        break;
+
+      case "open-highlights-manager":
+        state.modal = { type: "highlights-manager" };
+        renderModalOnly();
+        break;
+
+      case "toggle-story-highlight": {
+        const storyId = el.getAttribute("data-id") || "";
+        const permanent = el.getAttribute("data-permanent") === "1";
+        if (!storyId) return;
+        let title = "";
+        if (permanent) {
+          const current = (state.stories || []).find((s) => s.id === storyId);
+          const input = window.prompt("Título do Destaque (até 30 caracteres):", current?.highlightTitle || "Novidades");
+          if (input === null) return;
+          title = input.trim().slice(0, 30) || "Destaque";
+        }
+        await toggleStoryHighlight(storyId, title, permanent);
+        toast(permanent ? "Story fixado nos Destaques!" : "Removido dos Destaques.");
+        render();
+        break;
+      }
+
       case "open-report":
         state.modal = {
           type: "report",
@@ -1257,7 +1494,16 @@ document.addEventListener("submit", async (e) => {
     if (form.id === "create-post-form") {
       const caption = document.getElementById("post-caption")?.value || "";
       const location = document.getElementById("post-location")?.value || "";
-      const mediaKeys = state.modal?.mediaKeys || ["rooftop"];
+      const rawUrls = (document.getElementById("post-media-url")?.value || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => /^https?:\/\//i.test(s))
+        .slice(0, 5);
+      const mediaKeys = rawUrls.length ? rawUrls : (state.modal?.mediaKeys || []).filter((k) => /^https?:\/\//i.test(k));
+      if (!mediaKeys.length) {
+        toast("Informe a URL de uma imagem sua para publicar.");
+        return;
+      }
       const pollQuestion = state.modal?.withPoll ? (document.getElementById("poll-question")?.value || "") : "";
       const pollOptions = state.modal?.withPoll
         ? [0, 1, 2, 3].map((i) => document.getElementById(`poll-opt-${i}`)?.value || "")
@@ -1287,7 +1533,11 @@ document.addEventListener("submit", async (e) => {
     } else if (form.id === "create-story-form") {
       const caption = document.getElementById("story-caption")?.value || "";
       const highlightTitle = document.getElementById("story-highlight")?.value || "";
-      const mediaKey = state.modal?.mediaKey || "rooftop";
+      const mediaKey = (document.getElementById("story-media-url")?.value || "").trim();
+      if (!/^https?:\/\//i.test(mediaKey)) {
+        toast("Informe uma URL de imagem válida para o Story.");
+        return;
+      }
       await createStory({ author: state.profile, mediaKey, caption, highlightTitle });
       state.modal = null;
       toast("Story publicado por 24h!");
@@ -1296,7 +1546,11 @@ document.addEventListener("submit", async (e) => {
       const caption = document.getElementById("reel-caption")?.value || "";
       const musicTitle = document.getElementById("reel-music")?.value || "Som Original";
       const musicArtist = document.getElementById("reel-artist")?.value || state.profile.displayName;
-      const mediaKey = state.modal?.mediaKey || "studio";
+      const mediaKey = (document.getElementById("reel-media-url")?.value || "").trim();
+      if (!/^https?:\/\//i.test(mediaKey)) {
+        toast("Informe uma URL de imagem válida para a capa do Reel.");
+        return;
+      }
       await createReel({ author: state.profile, mediaKey, caption, musicTitle, musicArtist });
       state.modal = null;
       toast("Reel publicado!");
@@ -1332,17 +1586,29 @@ document.addEventListener("submit", async (e) => {
         replyToSenderId: rep?.senderId || ""
       });
     } else if (form.id === "edit-profile-form") {
+      const avatarInput = (document.getElementById("prof-avatar")?.value || "").trim();
+      const coverInput = (document.getElementById("prof-cover")?.value || "").trim();
+      const bioLinkInput = (document.getElementById("prof-biolink")?.value || "").trim();
       await updateOwnProfile(state.authUser.uid, {
         displayName: document.getElementById("prof-name")?.value,
         handle: document.getElementById("prof-handle")?.value,
         bio: document.getElementById("prof-bio")?.value,
-        avatarKey: document.getElementById("prof-avatar")?.value,
-        coverKey: document.getElementById("prof-cover")?.value,
+        bioLink: bioLinkInput,
+        avatarKey: avatarInput || state.profile?.avatarKey || "mascot",
+        coverKey: coverInput || state.profile?.coverKey || "cover",
         privateAccount: Boolean(document.getElementById("prof-private")?.checked)
       });
       state.modal = null;
       toast("Perfil atualizado!");
       render();
+    } else if (form.id === "promote-post-form") {
+      const postId = form.getAttribute("data-post-id");
+      const label = document.getElementById("promote-label")?.value || "Destaque";
+      const hours = Number(document.getElementById("promote-duration")?.value || 72);
+      await setPostPromoted(postId, true, label, hours);
+      state.modal = null;
+      renderModalOnly();
+      toast("Publicação promovida com sucesso!");
     } else if (form.id === "report-form") {
       const reasonInput = document.getElementById("report-reason")?.value || "";
       const targetType = state.modal?.targetType || "POST";
@@ -1404,6 +1670,11 @@ document.addEventListener("submit", async (e) => {
       state.modal = null;
       toast("Solicitação LGPD registrada com sucesso!");
       render();
+    } else if (form.id === "moderation-appeal-form") {
+      const msg = document.getElementById("appeal-message-input")?.value || "";
+      await submitModerationAppeal({ user: state.profile, message: msg });
+      toast("Apelação enviada! Nossa equipe irá analisar em breve.");
+      render();
     }
   } catch (err) {
     console.error("Form error:", form.id, err);
@@ -1453,5 +1724,17 @@ window.addEventListener("hashchange", () => {
       toast(`Erro ao carregar perfil: ${err?.message || "verifique a conexão."}`);
     }
     render();
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    const uid = state.authUser?.uid;
+    if (!uid) return;
+    setUserOnlineStatus(uid, document.visibilityState === "visible");
+  });
+
+  window.addEventListener("pagehide", () => {
+    const uid = state.authUser?.uid;
+    if (!uid) return;
+    setUserOnlineStatus(uid, false);
   });
 })();

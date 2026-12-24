@@ -24,17 +24,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -51,6 +55,7 @@ import com.example.ui.theme.ZuppyBlue
 import com.example.ui.theme.ZuppyBrandBrush
 import com.example.ui.theme.ZuppyCoral
 import com.example.ui.theme.ZuppyMint
+import com.example.ui.theme.ZuppyNeonBlue
 import com.example.ui.theme.ZuppyStoryBrush
 
 @Composable
@@ -86,6 +91,7 @@ fun ZuppyWordmark(
                     ),
                 contentAlignment = Alignment.Center
             ) {
+                val iconPlaceholder = remember { ColorPainter(Color(0xFF151C3B)) }
                 AsyncImage(
                     model = iconModel,
                     contentDescription = stringResource(
@@ -95,8 +101,8 @@ fun ZuppyWordmark(
                         .size(32.dp)
                         .clip(RoundedCornerShape(10.dp)),
                     contentScale = ContentScale.Crop,
-                    error = painterResource(id = R.drawable.zuppy_app_icon_1797739265111),
-                    placeholder = painterResource(id = R.drawable.zuppy_app_icon_1797739265111)
+                    error = iconPlaceholder,
+                    placeholder = iconPlaceholder
                 )
             }
         }
@@ -119,13 +125,14 @@ fun ZuppyMediaImage(
 ) {
     val drawableRes = ZuppyMediaCatalog.drawableForKey(mediaKey)
     val model: Any = drawableRes ?: mediaKey.ifBlank { R.drawable.img_cover_banner_1797739278034 }
+    val mediaPlaceholder = remember { ColorPainter(Color(0xFF151C3B)) }
     AsyncImage(
         model = model,
         contentDescription = contentDescription,
         modifier = modifier,
         contentScale = contentScale,
-        error = painterResource(id = R.drawable.img_cover_banner_1797739278034),
-        placeholder = painterResource(id = R.drawable.img_cover_banner_1797739278034)
+        error = mediaPlaceholder,
+        placeholder = mediaPlaceholder
     )
 }
 
@@ -147,7 +154,7 @@ fun ZuppyAvatar(
     }
     Box(
         modifier = Modifier
-            .size(size + if (showStoryRing) 10.dp else 0.dp)
+            .size(size + if (showStoryRing) 11.dp else 0.dp)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center
     ) {
@@ -174,10 +181,22 @@ fun ZuppyAvatar(
                     .background(MaterialTheme.colorScheme.background)
                     .padding(2.dp)
                     .clip(CircleShape)
-                    .background(ZuppyMint)
+                    .background(ZuppyNeonBlue)
             )
         }
     }
+}
+
+@Composable
+fun rememberPresenceNowMs(intervalMs: Long = 30_000L): Long {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(intervalMs) {
+        while (true) {
+            delay(intervalMs)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    return nowMs
 }
 
 fun badgeIconFor(type: VerificationBadgeType): ImageVector = when (type) {

@@ -32,6 +32,8 @@ import {
   increment,
   arrayUnion,
   arrayRemove,
+  deleteField,
+  FieldPath,
   Timestamp
 } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
@@ -106,6 +108,19 @@ function mapDocs(snap) {
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 
+export async function setUserOnlineStatus(uid, online) {
+  if (!uid || auth.currentUser?.uid !== uid) return;
+  try {
+    await updateDoc(doc(db, "users", uid), {
+      online: Boolean(online),
+      lastSeenAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+  } catch {
+    // Presence updates are best-effort
+  }
+}
+
 export async function ensureUserProfile(firebaseUser) {
   const uid = firebaseUser.uid;
   const userRef = doc(db, "users", uid);
@@ -114,6 +129,7 @@ export async function ensureUserProfile(firebaseUser) {
   if (existing.exists()) {
     await updateDoc(userRef, {
       online: true,
+      lastSeenAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     }).catch(() => {});
     return { id: existing.id, ...existing.data() };
@@ -136,6 +152,7 @@ export async function ensureUserProfile(firebaseUser) {
     verified: false,
     badgeType: "NONE",
     online: true,
+    lastSeenAt: serverTimestamp(),
     suspended: false,
     banned: false,
     followersCount: 0,
@@ -424,6 +441,50 @@ export async function togglePostPinned(postId, pinned) {
   });
 }
 
+export async function setPostPromoted(postId, promoted, label = "Destaque", durationHours = 72) {
+  if (promoted) {
+    const hours = Math.min(720, Math.max(1, Number(durationHours || 72)));
+    const until = Timestamp.fromDate(new Date(Date.now() + hours * 3600 * 1000));
+    await updateDoc(doc(db, "posts", postId), {
+      promoted: true,
+      promotedLabel: String(label || "Destaque").trim().slice(0, 30),
+      promotedUntil: until,
+      updatedAt: serverTimestamp()
+    });
+  } else {
+    await updateDoc(doc(db, "posts", postId), {
+      promoted: false,
+      promotedLabel: "",
+      promotedUntil: null,
+      updatedAt: serverTimestamp()
+    });
+  }
+}
+
+export async function incrementPromoViews(postId) {
+  if (!postId) return;
+  await updateDoc(doc(db, "posts", postId), {
+    promoViewsCount: increment(1),
+    updatedAt: serverTimestamp()
+  }).catch(() => {});
+}
+
+export async function incrementPromoClicks(postId) {
+  if (!postId) return;
+  await updateDoc(doc(db, "posts", postId), {
+    promoClicksCount: increment(1),
+    updatedAt: serverTimestamp()
+  }).catch(() => {});
+}
+
+export async function toggleStoryHighlight(storyId, title, permanent) {
+  if (!storyId) return;
+  await updateDoc(doc(db, "stories", storyId), {
+    highlightTitle: String(title || "").trim().slice(0, 40),
+    permanentHighlight: Boolean(permanent)
+  });
+}
+
 export function observePollVotes(postId, onUpdate) {
   return onSnapshot(
     collection(db, "posts", postId, "pollVotes"),
@@ -515,6 +576,39 @@ export async function addPostComment(post, actor, text) {
   }
 }
 
+export const COMMENT_REACTION_EMOJIS = ["❤️", "😂", "👏", "🔥", "😮", "😢"];
+
+export async function togglePostCommentLike(postId, comment, uid) {
+  const ref = doc(db, "posts", postId, "comments", comment.id);
+  const liked = Boolean(comment.likeUsers && comment.likeUsers[uid]);
+  await updateDoc(ref, new FieldPath("likeUsers", uid), liked ? deleteField() : true);
+}
+
+export async function togglePostCommentReaction(postId, comment, uid, emoji) {
+  if (!COMMENT_REACTION_EMOJIS.includes(emoji)) return;
+  const ref = doc(db, "posts", postId, "comments", comment.id);
+  const current = comment.reactionUsers && comment.reactionUsers[uid];
+  await updateDoc(ref, new FieldPath("reactionUsers", uid), current === emoji ? deleteField() : emoji);
+}
+
+export async function sharePostToUser(post, sender, targetUser, note = "") {
+  const chat = await getOrCreateChat(sender, targetUser);
+  const targetUid = targetUser.uid;
+  const authorTag = post.authorHandle ? `@${post.authorHandle}` : post.authorName || "Zuppy";
+  const cleanNote = String(note || "").trim().slice(0, 240);
+  await sendChatMessage(chat, sender, targetUid, cleanNote, {
+    messageType: "POST_SHARE",
+    mediaKey: (post.mediaKeys && post.mediaKeys[0]) || "",
+    sharedPostId: post.id,
+    sharedPostAuthor: authorTag,
+    sharedPostCaption: String(post.caption || "").trim().slice(0, 240)
+  });
+  await updateDoc(doc(db, "posts", post.id), {
+    sharesCount: increment(1),
+    updatedAt: serverTimestamp()
+  }).catch(() => {});
+}
+
 export async function deletePostComment(post, commentId) {
   await deleteDoc(doc(db, "posts", post.id, "comments", commentId));
   await updateDoc(doc(db, "posts", post.id), {
@@ -586,6 +680,10 @@ export async function createReel({ author, mediaKey, caption, musicTitle, musicA
     sharesCount: 0,
     createdAt: serverTimestamp()
   });
+}
+
+export async function deleteReel(reel) {
+  await deleteDoc(doc(db, "reels", reel.id));
 }
 
 export async function toggleReelLike(reel, actor) {
@@ -717,13 +815,20 @@ export async function sendChatMessage(chat, sender, otherUid, text, opts = {}) {
     payload.replyToText = String(opts.replyToText || "").trim().slice(0, 200);
     payload.replyToSenderId = String(opts.replyToSenderId || "").slice(0, 128);
   }
+  if (messageType === "POST_SHARE") {
+    payload.sharedPostId = String(opts.sharedPostId || "").slice(0, 128);
+    payload.sharedPostAuthor = String(opts.sharedPostAuthor || "").slice(0, 80);
+    payload.sharedPostCaption = String(opts.sharedPostCaption || "").slice(0, 240);
+  }
   await addDoc(collection(db, "chats", chat.id, "messages"), payload);
   const preview =
     messageType === "AUDIO"
       ? `🎤 Áudio (${payload.audioDurationSec}s)`
       : messageType === "PHOTO"
         ? "📷 Foto"
-        : clean.slice(0, 400);
+        : messageType === "POST_SHARE"
+          ? `📤 Compartilhou post de ${payload.sharedPostAuthor || "@zuppy"}`.slice(0, 120)
+          : clean.slice(0, 400);
   await updateDoc(doc(db, "chats", chat.id), {
     lastMessageText: preview,
     lastMessageType: messageType,
@@ -797,10 +902,25 @@ export async function updateOwnProfile(uid, updates) {
   const displayName = String(updates.displayName || "").trim().slice(0, 60);
   const handle = normalizeHandle(updates.handle);
   if (!displayName) throw new Error("Informe um nome de exibição válido.");
+  const rawLink = String(updates.bioLink || "").trim();
+  let bioLink = "";
+  if (rawLink) {
+    if (/^https?:\/\//i.test(rawLink)) {
+      bioLink = rawLink;
+    } else if (rawLink.includes("://") || /javascript:|data:/i.test(rawLink)) {
+      throw new Error("Use apenas links http:// ou https:// válidos na bio.");
+    } else {
+      bioLink = `https://${rawLink}`;
+    }
+    if (bioLink.length > 200 || !/^https?:\/\/[^\s]+$/i.test(bioLink)) {
+      throw new Error("Informe um link válido (ex.: https://seusite.com).");
+    }
+  }
   await updateDoc(doc(db, "users", uid), {
     displayName,
     handle,
     bio: String(updates.bio || "").trim().slice(0, 240),
+    bioLink,
     avatarKey: String(updates.avatarKey || "mascot").slice(0, 500),
     coverKey: String(updates.coverKey || "cover").slice(0, 500),
     privateAccount: Boolean(updates.privateAccount),
@@ -928,3 +1048,46 @@ export async function markSupportTicketRead(ticket) {
   }).catch(() => {});
 }
 
+
+
+/* ---------------- Moderation Appeals ---------------- */
+
+export function observeMyModerationAppeals(uid, cb) {
+  if (!uid) return () => {};
+  const q = query(collection(db, "moderationAppeals"), where("userId", "==", uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+      cb(list);
+    },
+    (err) => {
+      console.warn("observeMyModerationAppeals error:", err);
+      cb([]);
+    }
+  );
+}
+
+export async function submitModerationAppeal({ user, message }) {
+  const cleanMsg = String(message || "").trim().slice(0, 1000);
+  if (cleanMsg.length < 10) {
+    throw new Error("Explique sua contestação com pelo menos 10 caracteres.");
+  }
+  const actionType = user.banned ? "BAN" : "SUSPENSION";
+  const originalReason = String(user.banned ? (user.banReason || "") : (user.suspendReason || "")).trim().slice(0, 300);
+  const payload = {
+    userId: user.uid,
+    userName: String(user.displayName || "Usuário Zuppy").trim().slice(0, 60) || "Usuário Zuppy",
+    userHandle: String(user.handle || "usuario").trim().slice(0, 30) || "usuario",
+    actionType,
+    originalReason,
+    appealMessage: cleanMsg,
+    status: "PENDING",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+  if (user.avatarKey) payload.userAvatarKey = String(user.avatarKey).slice(0, 500);
+  await addDoc(collection(db, "moderationAppeals"), payload);
+}

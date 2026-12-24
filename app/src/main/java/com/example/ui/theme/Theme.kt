@@ -11,18 +11,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val ZuppyDarkColorScheme = darkColorScheme(
-    primary = ZuppyCoral,
+    primary = ZuppyPink,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFF4F1827),
-    onPrimaryContainer = Color(0xFFFFD9DF),
-    secondary = ZuppyMint,
-    onSecondary = Color(0xFF00201C),
-    secondaryContainer = Color(0xFF004F45),
-    onSecondaryContainer = Color(0xFFB3FFF5),
+    primaryContainer = Color(0xFF471836),
+    onPrimaryContainer = Color(0xFFFFDCEB),
+    secondary = ZuppyNeonBlue,
+    onSecondary = Color(0xFF061A2B),
+    secondaryContainer = Color(0xFF261C54),
+    onSecondaryContainer = Color(0xFFE7E2FF),
     tertiary = ZuppyViolet,
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFF2D1E66),
-    onTertiaryContainer = Color(0xFFE3DCFF),
+    tertiaryContainer = Color(0xFF2A1D61),
+    onTertiaryContainer = Color(0xFFE5DFFF),
     background = ZuppyDarkBg,
     onBackground = ZuppyDarkOnBg,
     surface = ZuppyDarkSurface,
@@ -31,7 +31,7 @@ private val ZuppyDarkColorScheme = darkColorScheme(
     onSurfaceVariant = ZuppyDarkOnSurfaceMuted,
     surfaceContainerHigh = ZuppyDarkSurfaceHigh,
     outline = ZuppyDarkOutline,
-    outlineVariant = Color(0xFF29204A),
+    outlineVariant = Color(0xFF252C5A),
     error = ZuppyDanger,
     onError = Color.White
 )

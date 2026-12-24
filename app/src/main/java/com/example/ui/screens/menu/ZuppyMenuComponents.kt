@@ -61,6 +61,8 @@ enum class ZuppyMenuRoute(val title: String) {
     ABOUT("Sobre o Zuppy"),
     TERMS_OF_USE("Termos de Uso"),
     PRIVACY_POLICY("Política de Privacidade"),
+    COMMUNITY_GUIDELINES("Diretrizes da Comunidade"),
+    COOKIES_POLICY("Política de Cookies"),
     DATA_REQUEST_ACCESS("Solicitar meus dados"),
     DATA_REQUEST_CORRECT("Corrigir meus dados"),
     DATA_REQUEST_DELETE("Solicitar exclusão da conta"),

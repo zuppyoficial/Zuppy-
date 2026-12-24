@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,15 +34,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwitchAccount
@@ -59,8 +72,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -78,30 +95,51 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.auth.signOutUser
+import com.example.data.Post
 import com.example.data.Story
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.VerificationBadgeType
 import com.example.data.ZuppyMediaCatalog
+import com.example.data.buildVerifiedBadgeMap
+import com.example.data.isCurrentlyOnline
 import com.example.ui.ZuppyViewModel
 import com.example.ui.components.BadgeMeaningDialog
 import com.example.ui.components.BadgeTypePill
+import com.example.ui.components.CreatorInsightsSheet
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.MentionSuggestionsRow
+import com.example.ui.components.MentionableText
+import com.example.ui.components.PostViewerDialog
+import com.example.ui.components.ProfileQrDialog
+import com.example.ui.components.PromotePostDialog
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
 import com.example.ui.components.ZuppyMediaImage
 import com.example.ui.components.ZuppyPillBadge
-import com.example.ui.theme.ZuppyAmber
+import com.example.ui.components.applyMentionSuggestion
+import com.example.ui.components.extractActiveMentionQuery
+import com.example.ui.components.rememberPresenceNowMs
+import com.example.ui.theme.ZuppyBlueGray
+import com.example.ui.theme.ZuppyBrandBrush
+import com.example.ui.theme.ZuppyCardBorder
 import com.example.ui.theme.ZuppyCoral
-import com.example.ui.theme.ZuppyMint
+import com.example.ui.theme.ZuppyDarkBg
+import com.example.ui.theme.ZuppyDarkSurface
+import com.example.ui.theme.ZuppyDarkSurfaceVariant
+import com.example.ui.theme.ZuppyNeonBlue
+import com.example.ui.theme.ZuppyPink
 import com.example.ui.theme.ZuppyStoryBrush
 import com.example.ui.theme.ZuppyViolet
+import com.example.ui.theme.ZuppyVioletSoft
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -134,6 +172,8 @@ fun ProfileScreen(
     val uid = targetUid ?: viewModel.currentUserId
     val isOwnProfile = uid == viewModel.currentUserId
     val showOthersOnline = (userSettingsState as? UiState.Success)?.data?.viewOthersOnlineStatus ?: true
+    val showOwnOnline = (userSettingsState as? UiState.Success)?.data?.showOnlineStatus ?: true
+    val presenceNowMs = rememberPresenceNowMs()
     val users = (usersState as? UiState.Success)?.data.orEmpty()
     val profile = users.firstOrNull { it.uid.ifBlank { it.id } == uid } ?: viewModel.currentProfile
     val posts = (postsState as? UiState.Success)?.data.orEmpty()
@@ -147,6 +187,7 @@ fun ProfileScreen(
     val savedPosts = posts.filter { it.id in privateInfo?.savedPostIds.orEmpty() }
     val highlights = stories.filter { it.authorId == uid && it.permanentHighlight }
     val isFollowing = follows.any { it.followerId == viewModel.currentUserId && it.targetId == uid }
+    val followsMe = follows.any { it.followerId == uid && it.targetId == viewModel.currentUserId }
     val isBlocked = uid in privateInfo?.blockedUserIds.orEmpty()
     val isRestricted = uid in privateInfo?.restrictedUserIds.orEmpty()
 
@@ -159,13 +200,25 @@ fun ProfileScreen(
 
     var activeTab by remember(uid) { mutableIntStateOf(0) }
     var showEditSheet by remember(uid) { mutableStateOf(false) }
+    var showBannerSheet by remember(uid) { mutableStateOf(false) }
     var showSafetySheet by remember(uid) { mutableStateOf(false) }
+    var showQrDialog by remember(uid) { mutableStateOf(false) }
+    var showInsightsSheet by remember(uid) { mutableStateOf(false) }
+    var managingPromoPost by remember(uid) { mutableStateOf<Post?>(null) }
+    var showHighlightsManager by remember(uid) { mutableStateOf(false) }
     var showFollowDialogTitle by remember(uid) { mutableStateOf<String?>(null) }
     var showReportDialog by remember(uid) { mutableStateOf(false) }
+    var viewingPostId by remember(uid) { mutableStateOf<String?>(null) }
+    var commentingPostId by remember(uid) { mutableStateOf<String?>(null) }
+    val likedPostIds by viewModel.likedPostIds.collectAsStateWithLifecycle()
+    val verifiedBadgeMap = remember(users) { buildVerifiedBadgeMap(users) }
+    val ownStories = remember(stories, uid) { stories.filter { it.authorId == uid } }
+    val viewingPost = viewingPostId?.let { id -> posts.firstOrNull { it.id == id } }
+    val commentingPost = commentingPostId?.let { id -> posts.firstOrNull { it.id == id } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 100.dp)
+        contentPadding = PaddingValues(bottom = 120.dp)
     ) {
         // Cover banner + overlapping avatar
         item(key = "profile_header") {
@@ -173,7 +226,7 @@ fun ProfileScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(170.dp)
+                        .height(168.dp)
                 ) {
                     ZuppyMediaImage(
                         mediaKey = profile.coverKey,
@@ -185,7 +238,10 @@ fun ProfileScreen(
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color.Black.copy(alpha = 0.25f), MaterialTheme.colorScheme.background.copy(alpha = 0.78f))
+                                    listOf(
+                                        Color.Black.copy(alpha = 0.22f),
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.85f)
+                                    )
                                 )
                             )
                     )
@@ -213,10 +269,10 @@ fun ProfileScreen(
                                     onClick = onOpenAdmin,
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(ZuppyAmber.copy(alpha = 0.9f))
+                                        .background(Color.Black.copy(alpha = 0.52f))
                                         .testTag("profile_admin_button")
                                 ) {
-                                    Icon(Icons.Rounded.AdminPanelSettings, stringResource(R.string.cd_admin), tint = Color.Black)
+                                    Icon(Icons.Rounded.AdminPanelSettings, stringResource(R.string.cd_admin), tint = ZuppyVioletSoft)
                                 }
                             }
                             IconButton(
@@ -237,7 +293,13 @@ fun ProfileScreen(
                                 Icon(Icons.Rounded.SwitchAccount, stringResource(R.string.cd_switch_account), tint = Color.White)
                             }
                             IconButton(
-                                onClick = { signOutUser(credentialManager.value, scope) },
+                                onClick = {
+                                    signOutUser(
+                                        credentialManager = credentialManager.value,
+                                        scope = scope,
+                                        onBeforeSignOut = { viewModel.markOfflineNow() }
+                                    )
+                                },
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(Color.Black.copy(alpha = 0.45f))
@@ -255,30 +317,62 @@ fun ProfileScreen(
                                 Icon(Icons.Rounded.Menu, stringResource(R.string.cd_menu), tint = Color.White)
                             }
                         }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = ZuppyDarkBg.copy(alpha = 0.78f),
+                            border = BorderStroke(1.dp, ZuppyCardBorder),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(10.dp)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { showBannerSheet = true }
+                                .testTag("profile_change_banner_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoCamera,
+                                    contentDescription = "Alterar banner",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Alterar banner",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
                     }
                 }
 
-                // Avatar overlapping cover
-                Box(
+                // Avatar overlapping cover with clean breathing room
+                Column(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .padding(horizontal = 16.dp)
-                        .offset(y = (-42).dp)
+                        .offset(y = (-40).dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ZuppyAvatar(
                         avatarKey = profile.avatarKey,
                         displayName = profile.displayName,
                         size = 86.dp,
                         showStoryRing = highlights.isNotEmpty(),
-                        online = if (isOwnProfile) profile.online else (showOthersOnline && profile.online)
+                        online = if (isOwnProfile) {
+                            showOwnOnline && profile.isCurrentlyOnline(presenceNowMs)
+                        } else {
+                            showOthersOnline && profile.isCurrentlyOnline(presenceNowMs)
+                        }
                     )
-                }
 
-                Column(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .offset(y = (-28).dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                    Spacer(modifier = Modifier.height(2.dp))
+
                     val activeBadge = profile.activeBadgeType()
                     var showBadgeMeaning by remember(profile.uid, activeBadge) { mutableStateOf(false) }
                     if (showBadgeMeaning && activeBadge != null) {
@@ -288,85 +382,160 @@ fun ProfileScreen(
                             onDismiss = { showBadgeMeaning = false }
                         )
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(profile.displayName, style = MaterialTheme.typography.headlineMedium)
-                        if (activeBadge != null) {
-                            VerifiedBadge(
-                                badgeType = activeBadge,
-                                size = 18.dp,
-                                onClick = { showBadgeMeaning = true }
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = profile.displayName,
+                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (activeBadge != null) {
+                                VerifiedBadge(
+                                    badgeType = activeBadge,
+                                    size = 18.dp,
+                                    onClick = { showBadgeMeaning = true }
+                                )
+                            }
+                            if (profile.privateAccount) {
+                                Icon(Icons.Rounded.Lock, "Conta privada", tint = ZuppyVioletSoft, modifier = Modifier.size(16.dp))
+                            }
+                            if (profile.suspended) {
+                                ZuppyPillBadge("Suspensa", MaterialTheme.colorScheme.error.copy(alpha = 0.2f), MaterialTheme.colorScheme.error)
+                            }
                         }
-                        if (profile.privateAccount) {
-                            Icon(Icons.Rounded.Lock, "Conta privada", tint = ZuppyViolet, modifier = Modifier.size(18.dp))
-                        }
-                        if (profile.suspended) {
-                            ZuppyPillBadge("Suspensa", MaterialTheme.colorScheme.error.copy(alpha = 0.2f), MaterialTheme.colorScheme.error)
-                        }
-                    }
-                    if (activeBadge != null) {
-                        BadgeTypePill(
-                            badgeType = activeBadge,
-                            onClick = { showBadgeMeaning = true }
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = if (isOwnProfile) {
-                            Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onSwitchAccount() }
-                                .padding(vertical = 2.dp, horizontal = 2.dp)
-                                .testTag("profile_handle_switch_account")
-                        } else {
-                            Modifier
-                        }
-                    ) {
-                        Text(
-                            text = "@${profile.handle}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = ZuppyMint
-                        )
-                        if (isOwnProfile) {
-                            Icon(
-                                imageVector = Icons.Rounded.SwitchAccount,
-                                contentDescription = stringResource(R.string.cd_switch_account),
-                                tint = ZuppyMint,
-                                modifier = Modifier.size(16.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = if (isOwnProfile) {
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onSwitchAccount() }
+                                    .padding(vertical = 2.dp)
+                                    .testTag("profile_handle_switch_account")
+                            } else {
+                                Modifier
+                            }
+                        ) {
+                            Text(
+                                text = "@${profile.handle}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ZuppyNeonBlue
                             )
+                            if (isOwnProfile) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SwitchAccount,
+                                    contentDescription = stringResource(R.string.cd_switch_account),
+                                    tint = ZuppyNeonBlue,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
                         }
                     }
+
                     if (profile.bio.isNotBlank()) {
-                        Text(
+                        MentionableText(
                             text = profile.bio,
+                            users = users,
+                            onOpenProfile = onOpenProfile,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    val safeBioLink = profile.bioLink.trim().takeIf {
+                        it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+                    }
+                    if (safeBioLink != null) {
+                        val displayLink = safeBioLink
+                            .removePrefix("https://")
+                            .removePrefix("http://")
+                            .removePrefix("www.")
+                            .trimEnd('/')
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = ZuppyNeonBlue.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, ZuppyNeonBlue.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    runCatching {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeBioLink))
+                                        context.startActivity(intent)
+                                    }.onFailure {
+                                        Toast.makeText(context, "Não foi possível abrir o link.", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                .testTag("profile_bio_link_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Link,
+                                    contentDescription = "Abrir link da bio",
+                                    tint = ZuppyNeonBlue,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = displayLink,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ZuppyNeonBlue,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
 
-                    // Stats row
+                    // Stats card
                     Surface(
-                        shape = MaterialTheme.shapes.medium,
+                        shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, ZuppyCardBorder.copy(alpha = 0.85f)),
+                        tonalElevation = 1.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly
+                                .padding(vertical = 14.dp, horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            StatPill("${userPosts.size}", "Publicações", onClick = {})
-                            StatPill("${profile.followersCount.coerceAtLeast(followersList.size.toLong())}", "Seguidores") {
+                            StatPill(
+                                value = "${userPosts.size}",
+                                label = "Publicações",
+                                modifier = Modifier.weight(1f),
+                                onClick = {}
+                            )
+                            VerticalDivider(
+                                modifier = Modifier.height(30.dp),
+                                color = ZuppyCardBorder.copy(alpha = 0.7f)
+                            )
+                            StatPill(
+                                value = "${profile.followersCount.coerceAtLeast(followersList.size.toLong())}",
+                                label = "Seguidores",
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 showFollowDialogTitle = "Seguidores"
                             }
-                            StatPill("${profile.followingCount.coerceAtLeast(followingList.size.toLong())}", "Seguindo") {
+                            VerticalDivider(
+                                modifier = Modifier.height(30.dp),
+                                color = ZuppyCardBorder.copy(alpha = 0.7f)
+                            )
+                            StatPill(
+                                value = "${profile.followingCount.coerceAtLeast(followingList.size.toLong())}",
+                                label = "Seguindo",
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 showFollowDialogTitle = "Seguindo"
                             }
                         }
@@ -376,101 +545,319 @@ fun ProfileScreen(
 
                     // Action buttons
                     if (isOwnProfile) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = { showEditSheet = true },
-                                    shape = RoundedCornerShape(14.dp),
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Primary gradient button: Editar perfil
+                                val editShape = RoundedCornerShape(14.dp)
+                                Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .testTag("edit_profile_button")
+                                        .height(48.dp)
+                                        .clip(editShape)
+                                        .background(ZuppyBrandBrush)
+                                        .clickable { showEditSheet = true }
+                                        .testTag("edit_profile_button"),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Editar perfil")
-                                }
-                                if (canSeeAdmin) {
-                                    OutlinedButton(
-                                        onClick = onOpenAdmin,
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.testTag("profile_admin_action_button")
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Icon(Icons.Rounded.AdminPanelSettings, null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Admin")
+                                        Icon(Icons.Rounded.Edit, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            text = "Editar perfil",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                // Secondary button: QR Code
+                                OutlinedButton(
+                                    onClick = { showQrDialog = true },
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, ZuppyCardBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("profile_qr_button")
+                                ) {
+                                    Icon(Icons.Rounded.QrCode2, "QR Code do perfil", tint = ZuppyNeonBlue, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("QR Code", maxLines = 1)
+                                }
+                            }
+
+                            // Discrete Creator Tools card (replaces loud teal Metrics button)
+                            if (profile.canPromotePosts()) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, ZuppyCardBorder.copy(alpha = 0.85f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Ferramentas do criador",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = ZuppyBlueGray,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                                border = BorderStroke(1.dp, ZuppyCardBorder.copy(alpha = 0.7f)),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable { showInsightsSheet = true }
+                                                    .testTag("profile_creator_insights_button")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Insights, null, tint = ZuppyNeonBlue, modifier = Modifier.size(16.dp))
+                                                    Text(
+                                                        text = "Métricas",
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = Color.White,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                                border = BorderStroke(1.dp, ZuppyCardBorder.copy(alpha = 0.7f)),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        val firstPost = userPosts.firstOrNull()
+                                                        if (firstPost != null) {
+                                                            managingPromoPost = firstPost
+                                                        } else {
+                                                            showInsightsSheet = true
+                                                        }
+                                                    }
+                                                    .testTag("profile_promote_post_button")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Campaign, null, tint = ZuppyVioletSoft, modifier = Modifier.size(16.dp))
+                                                    Text(
+                                                        text = "Promover post",
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = Color.White,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            OutlinedButton(
-                                onClick = onOpenVerification,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("profile_verification_button")
-                            ) {
-                                Icon(Icons.Rounded.Verified, null, tint = ZuppyMint, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Selo de Autenticidade e Verificado")
-                            }
                         }
                     } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { viewModel.toggleFollow(profile, isFollowing) },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isFollowing) MaterialTheme.colorScheme.surfaceContainerHigh else ZuppyCoral
-                                ),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(if (isFollowing) "Seguindo" else "Seguir")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val followShape = RoundedCornerShape(14.dp)
+                            if (isFollowing) {
+                                OutlinedButton(
+                                    onClick = { viewModel.toggleFollow(profile, true) },
+                                    shape = followShape,
+                                    border = BorderStroke(1.dp, ZuppyCardBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                ) {
+                                    Text("Seguindo", maxLines = 1)
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(followShape)
+                                        .background(ZuppyBrandBrush)
+                                        .clickable { viewModel.toggleFollow(profile, false) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (followsMe) "Seguir de volta" else "Seguir",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        maxLines = 1
+                                    )
+                                }
                             }
                             OutlinedButton(
                                 onClick = {
                                     viewModel.openChatWithUser(profile)
                                     onOpenMessages()
                                 },
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, ZuppyCardBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                modifier = Modifier.height(48.dp)
                             ) {
                                 Icon(Icons.Rounded.Chat, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Mensagem")
                             }
+                            IconButton(
+                                onClick = { showQrDialog = true },
+                                modifier = Modifier.testTag("other_profile_qr_button")
+                            ) {
+                                Icon(Icons.Rounded.QrCode2, "QR Code de @${profile.handle}", tint = ZuppyNeonBlue)
+                            }
                             IconButton(onClick = { showReportDialog = true }) {
-                                Icon(Icons.Rounded.Flag, "Denunciar usuário", tint = ZuppyCoral)
+                                Icon(Icons.Rounded.Flag, "Denunciar usuário", tint = ZuppyPink)
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = isBlocked,
-                                onClick = { viewModel.toggleBlockUser(uid, isBlocked) },
-                                label = { Text(if (isBlocked) "Desbloquear" else "Bloquear") },
-                                leadingIcon = { Icon(Icons.Rounded.Block, null, modifier = Modifier.size(16.dp)) }
-                            )
-                            FilterChip(
-                                selected = isRestricted,
-                                onClick = { viewModel.toggleRestrictUser(uid, isRestricted) },
-                                label = { Text(if (isRestricted) "Restrição ativa" else "Restringir") },
-                                leadingIcon = { Icon(Icons.Rounded.Shield, null, modifier = Modifier.size(16.dp)) }
-                            )
+                            listOf(
+                                Triple(isBlocked, if (isBlocked) "Desbloquear" else "Bloquear", Icons.Rounded.Block) to { viewModel.toggleBlockUser(uid, isBlocked) },
+                                Triple(isRestricted, if (isRestricted) "Restrição ativa" else "Restringir", Icons.Rounded.Shield) to { viewModel.toggleRestrictUser(uid, isRestricted) }
+                            ).forEach { (item, action) ->
+                                val (active, label, icon) = item
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (active) ZuppyPink.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, if (active) ZuppyPink.copy(alpha = 0.45f) else ZuppyCardBorder),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable(onClick = action)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(icon, null, tint = if (active) ZuppyPink else ZuppyBlueGray, modifier = Modifier.size(15.dp))
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (active) ZuppyPink else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Permanent Highlights Row
-        if (highlights.isNotEmpty()) {
+        // Permanent Highlights Row (cleanly separated from avatar offset)
+        if (highlights.isNotEmpty() || isOwnProfile) {
             item(key = "highlights") {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    Text("Destaques", style = MaterialTheme.typography.titleMedium)
-                    Spacer(modifier = Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Destaques",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (isOwnProfile) {
+                            TextButton(
+                                onClick = { showHighlightsManager = true },
+                                modifier = Modifier.testTag("manage_highlights_button")
+                            ) {
+                                Text(
+                                    text = "Gerenciar",
+                                    color = ZuppyNeonBlue,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (isOwnProfile) {
+                            item(key = "add_highlight") {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .width(74.dp)
+                                        .clickable { showHighlightsManager = true }
+                                        .testTag("add_highlight_button")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(62.dp)
+                                            .border(1.5.dp, ZuppyCardBorder, CircleShape)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "Fixar Story em Destaque",
+                                            tint = ZuppyPink,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(5.dp))
+                                    Text(
+                                        text = "Novo",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
                         items(highlights, key = { it.id }) { story ->
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
-                                    .width(72.dp)
+                                    .width(74.dp)
                                     .clickable { onOpenStory(story) }
                             ) {
                                 Box(
@@ -486,12 +873,14 @@ fun ProfileScreen(
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(5.dp))
                                 Text(
                                     text = story.highlightTitle.ifBlank { "Destaque" },
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
@@ -509,13 +898,28 @@ fun ProfileScreen(
             }
             TabRow(
                 selectedTabIndex = activeTab.coerceIn(0, tabItems.lastIndex),
+                containerColor = MaterialTheme.colorScheme.background,
+                contentColor = ZuppyPink,
+                indicator = { tabPositions ->
+                    val safeIdx = activeTab.coerceIn(0, tabPositions.lastIndex)
+                    if (tabPositions.isNotEmpty()) {
+                        TabRowDefaults.SecondaryIndicator(
+                            modifier = Modifier.tabIndicatorOffset(tabPositions[safeIdx]),
+                            height = 2.5.dp,
+                            color = ZuppyPink
+                        )
+                    }
+                },
                 modifier = Modifier.padding(top = 8.dp)
             ) {
                 tabItems.forEachIndexed { idx, (label, icon) ->
+                    val selected = activeTab == idx
                     Tab(
-                        selected = activeTab == idx,
+                        selected = selected,
                         onClick = { activeTab = idx },
-                        text = { Text(label) },
+                        selectedContentColor = ZuppyPink,
+                        unselectedContentColor = ZuppyBlueGray,
+                        text = { Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) },
                         icon = { Icon(icon, null, modifier = Modifier.size(18.dp)) }
                     )
                 }
@@ -523,9 +927,9 @@ fun ProfileScreen(
         }
 
         val gridItems = when {
-            activeTab == 0 -> userPosts.map { Triple(it.mediaKeys.firstOrNull().orEmpty(), it.caption, it) }
-            isOwnProfile && activeTab == 1 -> savedPosts.map { Triple(it.mediaKeys.firstOrNull().orEmpty(), it.caption, it) }
-            else -> highlights.map { Triple(it.mediaKey, it.highlightTitle, null) }
+            activeTab == 0 -> userPosts.map { Triple(it.mediaKeys.firstOrNull().orEmpty(), it.caption, it as Any?) }
+            isOwnProfile && activeTab == 1 -> savedPosts.map { Triple(it.mediaKeys.firstOrNull().orEmpty(), it.caption, it as Any?) }
+            else -> highlights.map { Triple(it.mediaKey, it.highlightTitle, it as Any?) }
         }
 
         if (gridItems.isEmpty()) {
@@ -545,19 +949,28 @@ fun ProfileScreen(
                         .padding(horizontal = 12.dp, vertical = 3.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    row.forEach { (mediaKey, desc, postOpt) ->
+                    row.forEach { (mediaKey, desc, rawItem) ->
+                        val postOpt = rawItem as? Post
+                        val storyOpt = rawItem as? Story
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .aspectRatio(1f)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable(enabled = isOwnProfile && activeTab == 0 && postOpt != null) {
-                                    if (postOpt != null) viewModel.togglePostPinned(postOpt)
+                                .clickable {
+                                    when {
+                                        postOpt != null -> {
+                                            viewModel.checkPostLiked(postOpt.id)
+                                            viewingPostId = postOpt.id
+                                        }
+                                        storyOpt != null -> onOpenStory(storyOpt)
+                                    }
                                 }
+                                .testTag("profile_grid_item")
                         ) {
                             ZuppyMediaImage(
                                 mediaKey = mediaKey,
-                                contentDescription = desc,
+                                contentDescription = desc.ifBlank { "Abrir publicação" },
                                 modifier = Modifier.matchParentSize()
                             )
                             if (postOpt?.pinned == true) {
@@ -565,15 +978,38 @@ fun ProfileScreen(
                                     color = Color.Black.copy(alpha = 0.65f),
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier
-                                        .align(Alignment.TopEnd)
+                                        .align(Alignment.TopStart)
                                         .padding(6.dp)
                                 ) {
                                     Text(
                                         text = "Fixado",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = ZuppyAmber,
+                                        color = ZuppyNeonBlue,
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                     )
+                                }
+                            }
+                            if (isOwnProfile && activeTab == 0 && postOpt != null) {
+                                IconButton(
+                                    onClick = { viewModel.togglePostPinned(postOpt) },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .testTag("profile_grid_pin_button")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.62f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PushPin,
+                                            contentDescription = if (postOpt.pinned) "Desafixar publicação" else "Fixar publicação no topo",
+                                            tint = if (postOpt.pinned) ZuppyNeonBlue else Color.White,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -586,15 +1022,120 @@ fun ProfileScreen(
         }
     }
 
+    // Post / Photo Viewer Dialog
+    viewingPost?.let { post ->
+        val isSaved = post.id in privateInfo?.savedPostIds.orEmpty()
+        PostViewerDialog(
+            post = post,
+            authorBadge = verifiedBadgeMap[post.authorId],
+            isOwnPost = post.authorId == viewModel.currentUserId,
+            isLiked = post.id in likedPostIds,
+            isSaved = isSaved,
+            onDismiss = { viewingPostId = null },
+            onToggleLike = { viewModel.toggleLikePost(post) },
+            onOpenComments = { commentingPostId = post.id },
+            onToggleSave = { viewModel.toggleSavePost(post.id, isSaved) },
+            onTogglePin = { viewModel.togglePostPinned(post) },
+            allUsers = users,
+            onOpenMention = { mentionedUid ->
+                viewingPostId = null
+                onOpenProfile(mentionedUid)
+            }
+        )
+    }
+
+    commentingPost?.let { post ->
+        CommentsSheet(
+            title = "Comentários (${post.commentsCount})",
+            commentsFlow = remember(post.id) { viewModel.observePostComments(post.id) },
+            currentUid = viewModel.currentUser.uid,
+            verifiedBadgeMap = verifiedBadgeMap,
+            onDismiss = { commentingPostId = null },
+            onSend = { text -> viewModel.addPostComment(post, text) },
+            onReportComment = { comment, reason ->
+                val snippet = comment.text.trim().take(80)
+                val formatted = "[Comentário de @${comment.authorHandle}] $reason" +
+                    if (snippet.isNotBlank()) " · \"$snippet\"" else ""
+                viewModel.submitReport("COMMENT", comment.id, formatted.take(300))
+            }
+        )
+    }
+
     // Edit Profile Modal Sheet
     if (showEditSheet) {
         EditProfileSheet(
             profile = profile,
+            allUsers = users,
+            currentUserId = viewModel.currentUserId,
             onDismiss = { showEditSheet = false },
-            onSave = { name, handle, bio, avatar, cover, priv ->
-                viewModel.updateProfile(name, handle, bio, avatar, cover, priv)
+            onSave = { name, handle, bio, bioLink, avatar, cover, priv ->
+                viewModel.updateProfile(name, handle, bio, avatar, cover, priv, bioLink)
                 showEditSheet = false
             }
+        )
+    }
+
+    if (showBannerSheet && isOwnProfile) {
+        BannerPickerSheet(
+            currentCoverKey = profile.coverKey,
+            onDismiss = { showBannerSheet = false },
+            onSelectBanner = { newCoverKey ->
+                viewModel.updateProfile(
+                    displayName = profile.displayName,
+                    handle = profile.handle,
+                    bio = profile.bio,
+                    avatarKey = profile.avatarKey,
+                    coverKey = newCoverKey,
+                    privateAccount = profile.privateAccount,
+                    bioLink = profile.bioLink
+                )
+                showBannerSheet = false
+            }
+        )
+    }
+
+    if (showQrDialog) {
+        ProfileQrDialog(
+            profile = profile,
+            onDismiss = { showQrDialog = false }
+        )
+    }
+
+    if (showInsightsSheet) {
+        val badge = profile.activeBadgeType()
+        if (badge != null) {
+            CreatorInsightsSheet(
+                posts = userPosts,
+                badgeType = badge,
+                onManagePromotion = { post ->
+                    showInsightsSheet = false
+                    managingPromoPost = post
+                },
+                onDismiss = { showInsightsSheet = false }
+            )
+        }
+    }
+
+    managingPromoPost?.let { post ->
+        val badge = profile.activeBadgeType()
+        if (badge != null) {
+            PromotePostDialog(
+                post = post,
+                badgeType = badge,
+                onPromote = { label, hours -> viewModel.setPostPromoted(post, true, label, hours) },
+                onStopPromotion = { viewModel.setPostPromoted(post, false) },
+                onDismiss = { managingPromoPost = null }
+            )
+        }
+    }
+
+    if (showHighlightsManager && isOwnProfile) {
+        HighlightsManagerDialog(
+            stories = ownStories,
+            onToggleHighlight = { story, title, permanent ->
+                viewModel.toggleHighlight(story, title, permanent)
+            },
+            onDismiss = { showHighlightsManager = false }
         )
     }
 
@@ -611,10 +1152,11 @@ fun ProfileScreen(
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Segurança e Privacidade", style = MaterialTheme.typography.headlineMedium)
+                Text("Conta e segurança", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold))
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, ZuppyCardBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -622,13 +1164,45 @@ fun ProfileScreen(
                         Text(
                             text = privateInfo?.email.orEmpty().ifBlank { viewModel.currentUser.email.orEmpty() },
                             style = MaterialTheme.typography.bodySmall,
-                            color = ZuppyMint
+                            color = ZuppyNeonBlue
                         )
                         Text(
                             text = "Seu e-mail nunca é exposto no perfil público — apenas você e o sistema de segurança têm acesso.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+                // Discrete verification entry moved here from main profile actions
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, ZuppyCardBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            showSafetySheet = false
+                            onOpenVerification()
+                        }
+                        .testTag("profile_verification_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Verified, contentDescription = null, tint = ZuppyNeonBlue, modifier = Modifier.size(20.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Selo de Autenticidade e Verificado", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Gerencie ou solicite a verificação da sua conta",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ZuppyBlueGray
+                            )
+                        }
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = ZuppyBlueGray)
                     }
                 }
                 Text("Contas bloqueadas: ${privateInfo?.blockedUserIds?.size ?: 0}", style = MaterialTheme.typography.bodyMedium)
@@ -644,7 +1218,7 @@ fun ProfileScreen(
                         onCheckedChange = {
                             viewModel.updateProfile(
                                 profile.displayName, profile.handle, profile.bio,
-                                profile.avatarKey, profile.coverKey, it
+                                profile.avatarKey, profile.coverKey, it, profile.bioLink
                             )
                         }
                     )
@@ -705,11 +1279,46 @@ fun ProfileScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = "Abrir perfil de ${user.displayName}",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                if (targetUserUid.isNotBlank() && targetUserUid != viewModel.currentUserId) {
+                                    val rowIsFollowing = follows.any {
+                                        it.followerId == viewModel.currentUserId && it.targetId == targetUserUid
+                                    }
+                                    val rowFollowsMe = follows.any {
+                                        it.followerId == targetUserUid && it.targetId == viewModel.currentUserId
+                                    }
+                                    if (rowIsFollowing) {
+                                        TextButton(
+                                            onClick = { viewModel.toggleFollow(user, true) },
+                                            modifier = Modifier.testTag("follow_list_action_$targetUserUid")
+                                        ) {
+                                            Text("Seguindo", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(ZuppyBrandBrush)
+                                                .clickable { viewModel.toggleFollow(user, false) }
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                .testTag("follow_list_action_$targetUserUid"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = if (rowFollowsMe) "Seguir de volta" else "Seguir",
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = "Abrir perfil de ${user.displayName}",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -734,15 +1343,31 @@ fun ProfileScreen(
 }
 
 @Composable
-private fun StatPill(value: String, label: String, onClick: () -> Unit) {
+private fun StatPill(
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
     ) {
-        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = ZuppyBlueGray,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -750,12 +1375,16 @@ private fun StatPill(value: String, label: String, onClick: () -> Unit) {
 @Composable
 private fun EditProfileSheet(
     profile: UserProfile,
+    allUsers: List<UserProfile> = emptyList(),
+    currentUserId: String = "",
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, String, Boolean) -> Unit
+    onSave: (String, String, String, String, String, String, Boolean) -> Unit
 ) {
     var name by remember(profile.uid) { mutableStateOf(profile.displayName) }
     var handle by remember(profile.uid) { mutableStateOf(profile.handle) }
     var bio by remember(profile.uid) { mutableStateOf(profile.bio) }
+    var bioLink by remember(profile.uid) { mutableStateOf(profile.bioLink) }
+    var bioLinkError by remember(profile.uid) { mutableStateOf<String?>(null) }
     var avatarKey by remember(profile.uid) { mutableStateOf(profile.avatarKey) }
     var coverKey by remember(profile.uid) { mutableStateOf(profile.coverKey) }
     var privateAccount by remember(profile.uid) { mutableStateOf(profile.privateAccount) }
@@ -780,36 +1409,83 @@ private fun EditProfileSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("Editar perfil", style = MaterialTheme.typography.headlineMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ZuppyAvatar(
+                    avatarKey = avatarKey,
+                    displayName = name.ifBlank { profile.displayName },
+                    size = 64.dp
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(64.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    ZuppyMediaImage(
+                        mediaKey = coverKey,
+                        contentDescription = "Capa do perfil",
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("edit_profile_pick_avatar_button")
                 ) { Text("Foto perfil") }
                 OutlinedButton(
                     onClick = { coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("edit_profile_pick_cover_button")
                 ) { Text("Foto capa") }
-            }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(ZuppyMediaCatalog.presetChoices, key = { it.first }) { (key, label) ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .size(56.dp)
-                            .border(
-                                width = if (avatarKey == key) 2.5.dp else 1.dp,
-                                color = if (avatarKey == key) ZuppyCoral else MaterialTheme.colorScheme.outline,
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .clickable { avatarKey = key }
-                    ) {
-                        ZuppyMediaImage(key, label, Modifier.fillMaxSize())
-                    }
-                }
             }
             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nome") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = handle, onValueChange = { handle = it }, label = { Text("Usuário (@)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = bio, onValueChange = { bio = it }, label = { Text("Biografia") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = bio,
+                onValueChange = { bio = it },
+                label = { Text("Biografia") },
+                supportingText = { Text("Use @usuario para mencionar alguém na bio") },
+                minLines = 2,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_profile_bio_input")
+            )
+            val bioMentionQuery = remember(bio) { extractActiveMentionQuery(bio) }
+            if (bioMentionQuery != null) {
+                MentionSuggestionsRow(
+                    query = bioMentionQuery,
+                    users = allUsers,
+                    currentUserId = currentUserId.ifBlank { profile.uid },
+                    onSelect = { user ->
+                        bio = applyMentionSuggestion(bio, user.handle)
+                    }
+                )
+            }
+            OutlinedTextField(
+                value = bioLink,
+                onValueChange = {
+                    bioLink = it
+                    bioLinkError = null
+                },
+                label = { Text("Link na bio (site, loja, canal)") },
+                placeholder = { Text("https://seusite.com") },
+                isError = bioLinkError != null,
+                supportingText = bioLinkError?.let { err -> { Text(err) } },
+                leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_profile_biolink_input")
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -819,7 +1495,22 @@ private fun EditProfileSheet(
                 Switch(checked = privateAccount, onCheckedChange = { privateAccount = it })
             }
             Button(
-                onClick = { onSave(name, handle, bio, avatarKey, coverKey, privateAccount) },
+                onClick = {
+                    val trimmed = bioLink.trim()
+                    val candidate = when {
+                        trimmed.isEmpty() -> ""
+                        trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+                        trimmed.contains("://") || trimmed.contains("javascript:", ignoreCase = true) || trimmed.contains("data:", ignoreCase = true) -> null
+                        else -> "https://$trimmed"
+                    }
+                    if (candidate == null || (candidate.isNotEmpty() && !Regex("^https?://[^\\s]+$").matches(candidate))) {
+                        bioLinkError = "Use um endereço válido começando com https://"
+                    } else if (candidate.length > 200) {
+                        bioLinkError = "O link deve ter no máximo 200 caracteres."
+                    } else {
+                        onSave(name, handle, bio, candidate, avatarKey, coverKey, privateAccount)
+                    }
+                },
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -827,4 +1518,338 @@ private fun EditProfileSheet(
             ) { Text("Salvar alterações") }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BannerPickerSheet(
+    currentCoverKey: String,
+    onDismiss: () -> Unit,
+    onSelectBanner: (String) -> Unit
+) {
+    val bannerPresets = remember {
+        ZuppyMediaCatalog.presetChoices.filter { (key, _) ->
+            key in setOf("cover", "rooftop", "studio")
+        }
+    }
+    val bannerPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onSelectBanner(uri.toString())
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = ZuppyDarkSurface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Alterar banner do perfil",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Escolha uma foto da sua galeria ou um banner pronto da Zuppy.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(128.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .border(1.dp, ZuppyCardBorder, RoundedCornerShape(16.dp))
+            ) {
+                ZuppyMediaImage(
+                    mediaKey = currentCoverKey,
+                    contentDescription = "Prévia do banner atual",
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, ZuppyDarkBg.copy(alpha = 0.72f))
+                            )
+                        )
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = ZuppyDarkBg.copy(alpha = 0.75f),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = "Prévia atual",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(ZuppyBrandBrush)
+                    .clickable {
+                        bannerPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }
+                    .testTag("banner_pick_gallery_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhotoLibrary,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Escolher da galeria",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            }
+
+            Text(
+                text = "Banners Zuppy",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                bannerPresets.forEach { (key, label) ->
+                    val isSelected = currentCoverKey == key ||
+                        (currentCoverKey.isBlank() && key == "cover")
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelectBanner(key) }
+                            .testTag("banner_preset_$key"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) ZuppyPink else ZuppyCardBorder,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                        ) {
+                            ZuppyMediaImage(
+                                mediaKey = key,
+                                contentDescription = label,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                        .clip(CircleShape)
+                                        .background(ZuppyDarkBg.copy(alpha = 0.85f))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Selecionado",
+                                        tint = ZuppyPink,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) ZuppyPink else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
+            if (currentCoverKey.isNotBlank() && currentCoverKey != "cover") {
+                TextButton(
+                    onClick = { onSelectBanner("cover") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("banner_restore_default_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        tint = ZuppyNeonBlue,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Restaurar banner padrão",
+                        color = ZuppyNeonBlue,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HighlightsManagerDialog(
+    stories: List<Story>,
+    onToggleHighlight: (Story, String, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var editingStory by remember { mutableStateOf<Story?>(null) }
+    var titleInput by remember { mutableStateOf("Destaque") }
+    val presetTitles = remember { listOf("Viagens", "Novidades", "Dicas", "Favoritos") }
+
+    if (editingStory != null) {
+        val story = editingStory!!
+        AlertDialog(
+            onDismissRequest = { editingStory = null },
+            title = { Text("Título do Destaque") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = titleInput,
+                        onValueChange = { titleInput = it.take(30) },
+                        label = { Text("Nome no perfil") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(presetTitles) { preset ->
+                            FilterChip(
+                                selected = titleInput == preset,
+                                onClick = { titleInput = preset },
+                                label = { Text(preset) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onToggleHighlight(story, titleInput.trim().ifBlank { "Destaque" }, true)
+                        editingStory = null
+                    }
+                ) { Text("Fixar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingStory = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Gerenciar Destaques") },
+        text = {
+            if (stories.isEmpty()) {
+                Text(
+                    "Publique um Story primeiro para fixá-lo nos Destaques do seu perfil.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(stories, key = { it.id }) { story ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                ZuppyMediaImage(
+                                    mediaKey = story.mediaKey,
+                                    contentDescription = story.caption,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (story.permanentHighlight) story.highlightTitle.ifBlank { "Destaque" } else "Story ativo",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = story.caption.ifBlank { if (story.permanentHighlight) "Fixado no perfil" else "Expira em 24h" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (story.permanentHighlight) {
+                                    TextButton(onClick = { onToggleHighlight(story, "", false) }) {
+                                        Text("Remover", color = MaterialTheme.colorScheme.error)
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            titleInput = story.highlightTitle.ifBlank { "Novidades" }
+                                            editingStory = story
+                                        },
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Fixar")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Concluir") }
+        }
+    )
 }

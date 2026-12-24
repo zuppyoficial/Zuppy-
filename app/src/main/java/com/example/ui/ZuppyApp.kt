@@ -1,6 +1,7 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,7 +31,7 @@ import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.Poll
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.ChatBubble
@@ -39,8 +40,11 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.material.icons.rounded.Verified
@@ -48,6 +52,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,10 +61,12 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -85,9 +92,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -105,10 +117,14 @@ import com.example.data.LegalRepository
 import com.example.data.Story
 import com.example.data.UiState
 import com.example.data.ZuppyRepository
+import com.example.data.isCurrentlyOnline
 import com.example.ui.components.AccountSwitcherSheet
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
 import com.example.ui.components.ZuppyWordmark
+import com.example.ui.components.rememberPresenceNowMs
+import com.example.data.normalizeUsernameHandle
+import com.example.ui.screens.AccountRestrictedScreen
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.LegalDocumentScreen
@@ -119,21 +135,32 @@ import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.FeedScreen
 import com.example.ui.screens.MessagesScreen
 import com.example.ui.screens.NotificationsScreen
+import com.example.ui.screens.OnboardingProfileScreen
 import com.example.ui.screens.ProfileScreen
-import com.example.ui.screens.ReelsScreen
+import com.example.ui.screens.PollsDebatesScreen
 import com.example.ui.screens.StoryViewerDialog
 import com.example.ui.screens.VerificationStationScreen
 import com.example.ui.screens.menu.ZuppyMenuScreen
 import com.example.ui.theme.ZuppyAmber
+import com.example.ui.theme.ZuppyBlueGray
 import com.example.ui.theme.ZuppyBrandBrush
 import com.example.ui.theme.ZuppyCoral
+import com.example.ui.theme.ZuppyDarkBg
 import com.example.ui.theme.ZuppyMint
+import com.example.ui.theme.ZuppyNeonBlue
+import com.example.ui.theme.ZuppyPink
+import com.example.ui.theme.ZuppyViolet
+import com.example.ui.theme.ZuppyVioletSoft
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class ZuppyDest(
     val label: String,
@@ -143,7 +170,7 @@ private enum class ZuppyDest(
 ) {
     FEED("Início", Icons.Rounded.Home, Icons.Outlined.Home, "nav_feed"),
     DISCOVER("Explorar", Icons.Rounded.Explore, Icons.Outlined.Explore, "nav_discover"),
-    REELS("Reels", Icons.Rounded.PlayCircle, Icons.Outlined.PlayCircle, "nav_reels"),
+    POLLS("Enquetes", Icons.Rounded.Poll, Icons.Outlined.Poll, "nav_polls"),
     MESSAGES("Mensagens", Icons.Rounded.ChatBubble, Icons.Outlined.ChatBubbleOutline, "nav_messages"),
     PROFILE("Perfil", Icons.Rounded.Person, Icons.Outlined.Person, "nav_profile")
 }
@@ -151,45 +178,86 @@ private enum class ZuppyDest(
 @Composable
 fun ZuppyApp() {
     val context = LocalContext.current
+    var bootstrapReady by remember { mutableStateOf(false) }
+    var firebaseAuth by remember { mutableStateOf<FirebaseAuth?>(null) }
+    var firestoreDb by remember { mutableStateOf<FirebaseFirestore?>(null) }
+    var currentUser by remember { mutableStateOf<FirebaseUser?>(null) }
+
+    // Bootstrap BrandIconStore, Firebase Auth, and Firestore off the main thread
+    // so Frame 1 commits immediately without triggering SurfaceSyncGroup timeouts.
     LaunchedEffect(context) {
-        BrandIconStore.init(context)
+        val dbId = context.getString(R.string.firestore_database_id)
+        val (auth, db, user) = withContext(Dispatchers.IO) {
+            BrandIconStore.init(context)
+            val resolvedAuth = Firebase.auth
+            val resolvedDb = FirebaseFirestore.getInstance(dbId)
+            Triple(resolvedAuth, resolvedDb, resolvedAuth.currentUser)
+        }
+        firebaseAuth = auth
+        firestoreDb = db
+        currentUser = user
+        bootstrapReady = true
     }
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    DisposableEffect(firebaseAuth) {
+        val auth = firebaseAuth ?: return@DisposableEffect onDispose {}
+        val listener = FirebaseAuth.AuthStateListener { a ->
+            currentUser = a.currentUser
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
+    }
+
+    if (!bootstrapReady || firebaseAuth == null || firestoreDb == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ZuppyDarkBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Zuppy",
+                style = MaterialTheme.typography.displayMedium.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    color = ZuppyNeonBlue
+                )
+            )
+        }
+        return
     }
 
     val user = currentUser
+    val db = firestoreDb!!
+    val auth = firebaseAuth!!
     if (user == null) {
         var publicLegalDocs by remember { mutableStateOf(DefaultLegalDocuments.defaultMap()) }
-        LaunchedEffect(Unit) {
-            val dbId = context.getString(R.string.firestore_database_id)
+        LaunchedEffect(db, auth) {
             runCatching {
-                val repo = LegalRepository(FirebaseFirestore.getInstance(dbId), Firebase.auth)
-                repo.observeLegalDocuments().collect { docs ->
-                    publicLegalDocs = docs
-                }
+                val repo = LegalRepository(db, auth)
+                repo.observeLegalDocuments()
+                    .flowOn(Dispatchers.IO)
+                    .collect { docs ->
+                        publicLegalDocs = docs
+                    }
             }
         }
         AuthScreen(
             legalDocuments = publicLegalDocs,
-            onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+            onAuthSuccess = { currentUser = auth.currentUser }
         )
     } else {
         key(user.uid) {
-            ZuppyAuthenticatedShell(user = user)
+            ZuppyAuthenticatedShell(user = user, db = db, auth = auth)
         }
     }
 }
 
 @Composable
-private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
+private fun ZuppyAuthenticatedShell(
+    user: FirebaseUser,
+    db: FirebaseFirestore,
+    auth: FirebaseAuth
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -199,15 +267,15 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
         key = user.uid,
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY]) {
-                    "APPLICATION_KEY missing from CreationExtras"
-                }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
-                ZuppyViewModel(ZuppyRepository(db), user, LegalRepository(db, Firebase.auth))
+                ZuppyViewModel(ZuppyRepository(db), user, LegalRepository(db, auth))
             }
         }
     )
+
+    DisposableEffect(vm) {
+        vm.setSessionActive(true)
+        onDispose { vm.setSessionActive(false) }
+    }
 
     LaunchedEffect(vm) {
         vm.flushPendingSignupConsent(context)
@@ -223,6 +291,7 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
     val usersState by vm.usersState.collectAsStateWithLifecycle()
     val notificationsState by vm.notificationsState.collectAsStateWithLifecycle()
     val chatsState by vm.chatsState.collectAsStateWithLifecycle()
+    val activeChat by vm.activeChat.collectAsStateWithLifecycle()
     val selectedProfileUid by vm.selectedProfileUid.collectAsStateWithLifecycle()
     val userSettingsState by vm.userSettingsState.collectAsStateWithLifecycle()
     val isAdmin by vm.isAdmin.collectAsStateWithLifecycle()
@@ -242,16 +311,54 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
         BrandIconStore.setDarkTheme(context, loaded.themeMode != "LIGHT")
     }
 
-    val myProfile = (usersState as? UiState.Success)?.data?.firstOrNull { it.uid == user.uid } ?: vm.currentProfile
-    val unreadNotifs = (notificationsState as? UiState.Success)?.data?.count { !it.read } ?: 0
+    val myDoc = (usersState as? UiState.Success)?.data?.firstOrNull { it.uid == user.uid }
+    val myProfile = myDoc ?: vm.currentProfile
+    val onboardingDoneLocally by vm.onboardingCompletedLocally.collectAsStateWithLifecycle()
+    val myAppealsState by vm.myModerationAppealsState.collectAsStateWithLifecycle()
+    val myAppeals = (myAppealsState as? UiState.Success)?.data.orEmpty()
+    val isRestrictedAccount = (myProfile.suspended || myProfile.banned) && !vm.isPrincipalAdminAccount
+    val myShowOnline = (userSettingsState as? UiState.Success)?.data?.showOnlineStatus ?: true
+    val presenceNowMs = rememberPresenceNowMs()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, vm, isRestrictedAccount) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> if (!isRestrictedAccount) vm.updatePresence(true) else vm.updatePresence(false)
+                Lifecycle.Event.ON_STOP -> vm.updatePresence(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(vm, lifecycleOwner, myShowOnline, isRestrictedAccount) {
+        if (isRestrictedAccount) {
+            vm.updatePresence(false)
+            return@LaunchedEffect
+        }
+        while (true) {
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                vm.updatePresence(myShowOnline)
+            }
+            delay(90_000L)
+        }
+    }
+
+    val allNotifications = (notificationsState as? UiState.Success)?.data.orEmpty()
+    val unreadNotifsList = remember(allNotifications) { allNotifications.filter { !it.read } }
+    val unreadNotifs = unreadNotifsList.size
+    val unreadLikes = remember(unreadNotifsList) { unreadNotifsList.count { it.type == "LIKE" } }
+    val unreadComments = remember(unreadNotifsList) { unreadNotifsList.count { it.type == "COMMENT" || it.type == "REPLY" } }
+    val unreadFollows = remember(unreadNotifsList) { unreadNotifsList.count { it.type == "FOLLOW" } }
     val unreadChats = (chatsState as? UiState.Success)?.data?.count { user.uid in it.unreadBy } ?: 0
 
     var currentTab by remember { mutableStateOf(ZuppyDest.FEED) }
     var showNotifications by remember { mutableStateOf(false) }
     var showAdmin by remember { mutableStateOf(false) }
-    LaunchedEffect(canSeeAdmin) {
-        if (!canSeeAdmin && showAdmin) showAdmin = false
-    }
     var showVerification by remember { mutableStateOf(false) }
     var showFullMenu by remember { mutableStateOf(false) }
     var showBrandIconSheet by remember { mutableStateOf(false) }
@@ -261,30 +368,72 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
     var showAccountSwitcher by remember { mutableStateOf(false) }
     var isSwitchingAccount by remember { mutableStateOf(false) }
     var switchAccountError by remember { mutableStateOf<String?>(null) }
-    var savedAccounts by remember(context) { mutableStateOf(RecentAccountsStore.load(context)) }
+    var savedAccounts by remember(context) { mutableStateOf<List<SavedAccountEntry>>(emptyList()) }
+
+    LaunchedEffect(context) {
+        savedAccounts = withContext(Dispatchers.IO) { RecentAccountsStore.load(context) }
+    }
 
     LaunchedEffect(
         user.uid,
         user.email,
-        myProfile?.displayName,
-        myProfile?.handle,
-        myProfile?.avatarKey,
-        myProfile?.activeBadgeType()
+        myProfile.displayName,
+        myProfile.handle,
+        myProfile.avatarKey,
+        myProfile.activeBadgeType()
     ) {
-        val badgeCode = myProfile?.activeBadgeType()?.code ?: "NONE"
-        savedAccounts = RecentAccountsStore.record(
-            context = context,
-            entry = SavedAccountEntry(
-                uid = user.uid,
-                email = user.email.orEmpty(),
-                displayName = myProfile?.displayName?.ifBlank { null }
-                    ?: user.displayName?.ifBlank { null }
-                    ?: "Criador Zuppy",
-                handle = myProfile?.handle.orEmpty(),
-                avatarKey = myProfile?.avatarKey?.ifBlank { "mascot" } ?: "mascot",
-                badgeType = badgeCode
+        val badgeCode = myProfile.activeBadgeType()?.code ?: "NONE"
+        val updated = withContext(Dispatchers.IO) {
+            RecentAccountsStore.record(
+                context = context,
+                entry = SavedAccountEntry(
+                    uid = user.uid,
+                    email = user.email.orEmpty(),
+                    displayName = myProfile.displayName.ifBlank { null }
+                        ?: user.displayName?.ifBlank { null }
+                        ?: "Criador Zuppy",
+                    handle = myProfile.handle,
+                    avatarKey = myProfile.avatarKey.ifBlank { "mascot" },
+                    badgeType = badgeCode
+                )
             )
+        }
+        savedAccounts = updated
+    }
+
+    if (usersState is UiState.Success && !onboardingDoneLocally && (myDoc == null || !myDoc.profileCompleted) && !isRestrictedAccount) {
+        val suggestedHandle = remember(user.uid, myDoc?.handle, user.email, user.displayName) {
+            val raw = myDoc?.handle?.takeIf { it.isNotBlank() }
+                ?: user.email?.substringBefore("@")
+                ?: user.displayName
+                ?: ""
+            normalizeUsernameHandle(raw)
+        }
+        val suggestedName = remember(user.uid, myDoc?.displayName, user.displayName) {
+            myDoc?.displayName?.takeIf { it.isNotBlank() }
+                ?: user.displayName?.trim().orEmpty()
+        }
+        OnboardingProfileScreen(
+            initialDisplayName = suggestedName,
+            initialHandleSuggestion = suggestedHandle,
+            onCheckHandleAvailable = { candidate -> vm.checkHandleAvailability(candidate) },
+            onComplete = { chosenName, chosenHandle, onDone, onError ->
+                vm.completeProfileOnboarding(
+                    displayName = chosenName,
+                    handle = chosenHandle,
+                    onSuccess = onDone,
+                    onError = onError
+                )
+            },
+            onSignOut = {
+                signOutUser(
+                    credentialManager = credentialManager.value,
+                    scope = scope,
+                    onBeforeSignOut = { vm.markOfflineNow() }
+                )
+            }
         )
+        return
     }
 
     fun startAccountSwitch() {
@@ -304,6 +453,13 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
             },
             onAuthCancelled = {
                 isSwitchingAccount = false
+            },
+            onBeforeCommitAuth = {
+                vm.markOfflineNow()
+                vm.setSessionActive(false)
+            },
+            onCommitAuthFailed = {
+                vm.setSessionActive(true)
             }
         )
     }
@@ -328,6 +484,59 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
         BackHandler { showNotifications = false }
     } else if (selectedProfileUid != null) {
         BackHandler { vm.selectProfile(null) }
+    }
+
+    if (isRestrictedAccount) {
+        Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { innerPad ->
+            Box(modifier = Modifier.fillMaxSize().padding(innerPad)) {
+                AccountRestrictedScreen(
+                    profile = myProfile,
+                    appeals = myAppeals,
+                    onSubmitAppeal = { message, onResult ->
+                        vm.submitModerationAppeal(myProfile, message, onResult)
+                    },
+                    onSwitchAccount = {
+                        switchAccountError = null
+                        showAccountSwitcher = true
+                    },
+                    onSignOut = {
+                        signOutUser(
+                            credentialManager = credentialManager.value,
+                            scope = scope,
+                            onBeforeSignOut = { vm.markOfflineNow() }
+                        )
+                    }
+                )
+            }
+        }
+        if (showAccountSwitcher) {
+            AccountSwitcherSheet(
+                currentUid = user.uid,
+                accounts = savedAccounts,
+                isSwitching = isSwitchingAccount,
+                errorMessage = switchAccountError,
+                onDismiss = {
+                    if (!isSwitchingAccount) {
+                        showAccountSwitcher = false
+                        switchAccountError = null
+                    }
+                },
+                onSelectAccount = { startAccountSwitch() },
+                onRemoveAccount = { entry ->
+                    savedAccounts = RecentAccountsStore.remove(context, entry.uid, entry.email)
+                },
+                onAddAnotherAccount = { startAccountSwitch() },
+                onSignOut = {
+                    showAccountSwitcher = false
+                    signOutUser(
+                        credentialManager = credentialManager.value,
+                        scope = scope,
+                        onBeforeSignOut = { vm.markOfflineNow() }
+                    )
+                }
+            )
+        }
+        return
     }
 
     ModalNavigationDrawer(
@@ -370,7 +579,7 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                                 avatarKey = myProfile.avatarKey,
                                 displayName = myProfile.displayName,
                                 size = 44.dp,
-                                online = true
+                                online = myShowOnline && myProfile.isCurrentlyOnline(presenceNowMs)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(
@@ -390,7 +599,7 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                                 Text(
                                     text = "@${myProfile.handle}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = ZuppyMint
+                                    color = ZuppyNeonBlue
                                 )
                             }
                         }
@@ -429,9 +638,32 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                     }
 
                     NavigationDrawerItem(
-                        label = { Text("Notificações") },
+                        label = {
+                            Column {
+                                Text("Notificações")
+                                if (unreadLikes > 0 || unreadComments > 0 || unreadFollows > 0) {
+                                    Text(
+                                        text = buildString {
+                                            val parts = mutableListOf<String>()
+                                            if (unreadLikes > 0) parts.add("$unreadLikes curt.")
+                                            if (unreadComments > 0) parts.add("$unreadComments coment.")
+                                            if (unreadFollows > 0) parts.add("$unreadFollows seg.")
+                                            append(parts.joinToString(" · "))
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ZuppyCoral
+                                    )
+                                }
+                            }
+                        },
                         selected = showNotifications,
-                        icon = { Icon(Icons.Rounded.Notifications, contentDescription = null) },
+                        icon = {
+                            Icon(
+                                imageVector = if (unreadNotifs > 0) Icons.Rounded.NotificationsActive else Icons.Rounded.Notifications,
+                                contentDescription = null,
+                                tint = if (unreadNotifs > 0) ZuppyCoral else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
                         badge = {
                             if (unreadNotifs > 0) {
                                 Badge(containerColor = ZuppyCoral) { Text(unreadNotifs.coerceAtMost(99).toString()) }
@@ -479,7 +711,7 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                         },
                         selected = showVerification,
                         icon = {
-                            Icon(Icons.Rounded.Verified, contentDescription = null, tint = ZuppyMint)
+                            Icon(Icons.Rounded.Verified, contentDescription = null, tint = ZuppyNeonBlue)
                         },
                         onClick = {
                             closeOverlays()
@@ -487,8 +719,8 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                             scope.launch { drawerState.close() }
                         },
                         colors = NavigationDrawerItemDefaults.colors(
-                            selectedContainerColor = ZuppyMint.copy(alpha = 0.18f),
-                            unselectedContainerColor = ZuppyMint.copy(alpha = 0.08f)
+                            selectedContainerColor = ZuppyNeonBlue.copy(alpha = 0.18f),
+                            unselectedContainerColor = ZuppyNeonBlue.copy(alpha = 0.08f)
                         ),
                         modifier = Modifier.testTag("drawer_verification_button")
                     )
@@ -498,7 +730,7 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                         label = { Text(stringResource(R.string.cd_change_brand_icon)) },
                         selected = false,
                         icon = {
-                            Icon(Icons.Rounded.Image, contentDescription = null, tint = ZuppyCoral)
+                            Icon(Icons.Rounded.Image, contentDescription = null, tint = ZuppyPink)
                         },
                         onClick = {
                             scope.launch { drawerState.close() }
@@ -513,11 +745,11 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                             label = { Text("Painel Administrativo", fontWeight = FontWeight.SemiBold) },
                             selected = showAdmin,
                             icon = {
-                                Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = ZuppyAmber)
+                                Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = ZuppyVioletSoft)
                             },
                             badge = {
                                 if (pendingAdminInvite != null) {
-                                    Badge(containerColor = ZuppyMint) { Text("1") }
+                                    Badge(containerColor = ZuppyPink) { Text("1") }
                                 }
                             },
                             onClick = {
@@ -526,7 +758,7 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                                 scope.launch { drawerState.close() }
                             },
                             colors = NavigationDrawerItemDefaults.colors(
-                                selectedContainerColor = ZuppyAmber.copy(alpha = 0.2f)
+                                selectedContainerColor = ZuppyViolet.copy(alpha = 0.22f)
                             ),
                             modifier = Modifier.testTag("drawer_admin_button")
                         )
@@ -574,7 +806,11 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                         },
                         onClick = {
                             scope.launch { drawerState.close() }
-                            signOutUser(credentialManager.value, scope)
+                            signOutUser(
+                                credentialManager = credentialManager.value,
+                                scope = scope,
+                                onBeforeSignOut = { vm.markOfflineNow() }
+                            )
                         },
                         modifier = Modifier.testTag("drawer_sign_out_button")
                     )
@@ -584,93 +820,204 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useRail = maxWidth >= 600.dp
+            val isInsideDirectChat = !showFullMenu && !showAdmin && !showVerification &&
+                !showNotifications && selectedProfileUid == null &&
+                currentTab == ZuppyDest.MESSAGES && activeChat != null
 
             Scaffold(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
-                    if (!showFullMenu && (currentTab != ZuppyDest.REELS || showNotifications || showAdmin || showVerification || selectedProfileUid != null)) {
+                    if (!showFullMenu && !showAdmin && !isInsideDirectChat) {
                         Surface(
                             color = MaterialTheme.colorScheme.background,
-                            tonalElevation = 1.dp
+                            tonalElevation = 0.dp
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .statusBarsPadding()
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                IconButton(
-                                    onClick = { scope.launch { drawerState.open() } },
-                                    modifier = Modifier.testTag("top_menu_button")
+                            Column {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .statusBarsPadding()
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Menu,
-                                        contentDescription = stringResource(R.string.cd_menu),
-                                        tint = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                ZuppyWordmark(
-                                    onIconClick = { showBrandIconSheet = true },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (canSeeAdmin && !showAdmin) {
                                     IconButton(
-                                        onClick = {
-                                            closeOverlays()
-                                            showAdmin = true
-                                        },
-                                        modifier = Modifier.testTag("top_admin_button")
+                                        onClick = { scope.launch { drawerState.open() } },
+                                        modifier = Modifier.testTag("top_menu_button")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.AdminPanelSettings,
-                                            contentDescription = stringResource(R.string.cd_admin),
-                                            tint = ZuppyAmber
+                                            imageVector = Icons.Rounded.Menu,
+                                            contentDescription = stringResource(R.string.cd_menu),
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
-                                }
-                                if (currentTab == ZuppyDest.FEED && !showNotifications && !showAdmin && !showVerification && selectedProfileUid == null) {
-                                    IconButton(
-                                        onClick = {
-                                            closeOverlays()
-                                            showNotifications = true
-                                        },
-                                        modifier = Modifier.testTag("top_notifications_button")
+                                    ZuppyWordmark(
+                                        onIconClick = { showBrandIconSheet = true },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(0.dp)
                                     ) {
-                                        BadgedBox(
-                                            badge = {
-                                                if (unreadNotifs > 0) {
-                                                    Badge(containerColor = ZuppyCoral) {
-                                                        Text(unreadNotifs.coerceAtMost(99).toString())
+                                        if (canSeeAdmin && !showAdmin) {
+                                            IconButton(
+                                                onClick = {
+                                                    closeOverlays()
+                                                    showAdmin = true
+                                                },
+                                                modifier = Modifier.testTag("top_admin_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.AdminPanelSettings,
+                                                    contentDescription = stringResource(R.string.cd_admin),
+                                                    tint = ZuppyVioletSoft,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                        }
+                                        if (currentTab == ZuppyDest.FEED && !showNotifications && !showAdmin && !showVerification && selectedProfileUid == null) {
+                                            if (unreadLikes > 0 || unreadComments > 0 || unreadFollows > 0) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                                    onClick = {
+                                                        closeOverlays()
+                                                        showNotifications = true
+                                                    },
+                                                    modifier = Modifier
+                                                        .padding(end = 2.dp)
+                                                        .testTag("top_notifications_breakdown_pill")
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        if (unreadLikes > 0) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                            ) {
+                                                                Icon(Icons.Rounded.Favorite, null, tint = ZuppyPink, modifier = Modifier.size(12.dp))
+                                                                Text(
+                                                                    unreadLikes.coerceAtMost(99).toString(),
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = ZuppyPink
+                                                                )
+                                                            }
+                                                        }
+                                                        if (unreadComments > 0) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                            ) {
+                                                                Icon(Icons.Rounded.ChatBubble, null, tint = ZuppyNeonBlue, modifier = Modifier.size(12.dp))
+                                                                Text(
+                                                                    unreadComments.coerceAtMost(99).toString(),
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = ZuppyNeonBlue
+                                                                )
+                                                            }
+                                                        }
+                                                        if (unreadFollows > 0) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                            ) {
+                                                                Icon(Icons.Rounded.PersonAdd, null, tint = ZuppyVioletSoft, modifier = Modifier.size(12.dp))
+                                                                Text(
+                                                                    unreadFollows.coerceAtMost(99).toString(),
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = ZuppyVioletSoft
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Notifications,
-                                                contentDescription = stringResource(R.string.cd_notifications),
-                                                tint = MaterialTheme.colorScheme.onSurface
-                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    closeOverlays()
+                                                    showNotifications = true
+                                                },
+                                                modifier = Modifier.testTag("top_notifications_button")
+                                            ) {
+                                                BadgedBox(
+                                                    badge = {
+                                                        if (unreadNotifs > 0) {
+                                                            Badge(
+                                                                containerColor = ZuppyPink,
+                                                                modifier = Modifier.testTag("top_notifications_badge")
+                                                            ) {
+                                                                Text(
+                                                                    text = if (unreadNotifs > 99) "99+" else unreadNotifs.toString(),
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = Color.White
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        if (unreadNotifs > 0) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(34.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(ZuppyPink.copy(alpha = 0.16f))
+                                                            )
+                                                        }
+                                                        Icon(
+                                                            imageVector = if (unreadNotifs > 0) Icons.Rounded.NotificationsActive else Icons.Outlined.Notifications,
+                                                            contentDescription = stringResource(R.string.cd_notifications),
+                                                            tint = if (unreadNotifs > 0) ZuppyPink else MaterialTheme.colorScheme.onSurface,
+                                                            modifier = Modifier.size(22.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                )
                             }
                         }
                     }
                 },
                 floatingActionButton = {
-                    if (!showFullMenu && !showAdmin && !showVerification && !showNotifications && selectedProfileUid == null && currentTab != ZuppyDest.MESSAGES) {
+                    if (!showFullMenu && !showAdmin && !showVerification && !showNotifications &&
+                        selectedProfileUid == null &&
+                        currentTab != ZuppyDest.MESSAGES &&
+                        currentTab != ZuppyDest.PROFILE
+                    ) {
                         FloatingActionButton(
                             onClick = {
-                                createMode = if (currentTab == ZuppyDest.REELS) 2 else 0
+                                createMode = if (currentTab == ZuppyDest.POLLS) 3 else 0
                                 showCreateSheet = true
                             },
                             containerColor = Color.Transparent,
                             contentColor = Color.White,
+                            elevation = FloatingActionButtonDefaults.elevation(
+                                defaultElevation = 0.dp,
+                                pressedElevation = 0.dp,
+                                focusedElevation = 0.dp,
+                                hoveredElevation = 0.dp
+                            ),
                             shape = CircleShape,
                             modifier = Modifier
                                 .windowInsetsPadding(if (useRail) WindowInsets.navigationBars else WindowInsets(0, 0, 0, 0))
+                                .padding(bottom = 8.dp, end = 2.dp)
+                                .size(56.dp)
                                 .clip(CircleShape)
                                 .background(ZuppyBrandBrush)
                                 .testTag("fab_create_post")
@@ -678,45 +1025,89 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = stringResource(R.string.cd_create),
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(26.dp)
                             )
                         }
                     }
                 },
                 bottomBar = {
-                    if (!useRail && !showFullMenu) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            windowInsets = WindowInsets.navigationBars
-                        ) {
-                            ZuppyDest.entries.forEach { dest ->
-                                val selected = !showNotifications && !showAdmin && !showVerification &&
-                                    selectedProfileUid == null && currentTab == dest
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = {
-                                        closeOverlays()
-                                        currentTab = dest
-                                    },
-                                    icon = {
-                                        BadgedBox(
-                                            badge = {
-                                                if (dest == ZuppyDest.MESSAGES && unreadChats > 0) {
-                                                    Badge(containerColor = ZuppyCoral) {
-                                                        Text(unreadChats.toString())
+                    if (!useRail && !showFullMenu && !showAdmin && !isInsideDirectChat) {
+                        Column(modifier = Modifier.background(Color(0xFF0E132E))) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            )
+                            NavigationBar(
+                                containerColor = Color(0xFF0E132E),
+                                tonalElevation = 0.dp,
+                                windowInsets = WindowInsets.navigationBars
+                            ) {
+                                ZuppyDest.entries.forEach { dest ->
+                                    val selected = !showNotifications && !showAdmin && !showVerification &&
+                                        selectedProfileUid == null && currentTab == dest
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = {
+                                            closeOverlays()
+                                            currentTab = dest
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = Color.White,
+                                            selectedTextColor = ZuppyPink,
+                                            unselectedIconColor = ZuppyBlueGray,
+                                            unselectedTextColor = ZuppyBlueGray,
+                                            indicatorColor = Color.Transparent
+                                        ),
+                                        icon = {
+                                            BadgedBox(
+                                                badge = {
+                                                    if (dest == ZuppyDest.MESSAGES && unreadChats > 0) {
+                                                        Badge(
+                                                            containerColor = ZuppyPink,
+                                                            contentColor = Color.White
+                                                        ) {
+                                                            Text(
+                                                                text = unreadChats.coerceAtMost(99).toString(),
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
                                                     }
                                                 }
+                                            ) {
+                                                Box(
+                                                    modifier = if (selected) {
+                                                        Modifier
+                                                            .clip(RoundedCornerShape(999.dp))
+                                                            .background(ZuppyBrandBrush)
+                                                            .padding(horizontal = 14.dp, vertical = 5.dp)
+                                                    } else {
+                                                        Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                                                    },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                        contentDescription = dest.label,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
                                             }
-                                        ) {
-                                            Icon(
-                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                                contentDescription = dest.label
+                                        },
+                                        label = {
+                                            Text(
+                                                text = dest.label,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                )
                                             )
-                                        }
-                                    },
-                                    label = { Text(dest.label, maxLines = 1) },
-                                    modifier = Modifier.testTag(dest.tag)
-                                )
+                                        },
+                                        modifier = Modifier.testTag(dest.tag)
+                                    )
+                                }
                             }
                         }
                     }
@@ -727,10 +1118,10 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    if (useRail) {
+                    if (useRail && !showAdmin && !isInsideDirectChat) {
                         NavigationRail(
                             modifier = Modifier.fillMaxHeight(),
-                            containerColor = MaterialTheme.colorScheme.surface
+                            containerColor = Color(0xFF0E132E)
                         ) {
                             ZuppyDest.entries.forEach { dest ->
                                 val selected = !showNotifications && !showAdmin && !showVerification &&
@@ -741,13 +1132,42 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                                         closeOverlays()
                                         currentTab = dest
                                     },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = Color.White,
+                                        selectedTextColor = ZuppyPink,
+                                        unselectedIconColor = ZuppyBlueGray,
+                                        unselectedTextColor = ZuppyBlueGray,
+                                        indicatorColor = Color.Transparent
+                                    ),
                                     icon = {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = dest.label
-                                        )
+                                        Box(
+                                            modifier = if (selected) {
+                                                Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(ZuppyBrandBrush)
+                                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                                            } else {
+                                                Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                            },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = dest.label,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
                                     },
-                                    label = { Text(dest.label) }
+                                    label = {
+                                        Text(
+                                            text = dest.label,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        )
+                                    }
                                 )
                             }
                         }
@@ -778,13 +1198,17 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                                 onSwitchAccount = {
                                     switchAccountError = null
                                     showAccountSwitcher = true
+                                },
+                                onOpenUserProfile = { uid ->
+                                    closeOverlays()
+                                    vm.selectProfile(uid)
                                 }
                             )
                             showVerification -> VerificationStationScreen(
                                 viewModel = vm,
                                 onBack = { showVerification = false }
                             )
-                            showAdmin && canSeeAdmin -> AdminScreen(
+                            showAdmin -> AdminScreen(
                                 viewModel = vm,
                                 onBack = { showAdmin = false },
                                 onSwitchAccount = {
@@ -858,15 +1282,18 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                                     viewModel = vm,
                                     onOpenProfile = { uid -> vm.selectProfile(uid) }
                                 )
-                                ZuppyDest.REELS -> ReelsScreen(
+                                ZuppyDest.POLLS -> PollsDebatesScreen(
                                     viewModel = vm,
-                                    onOpenCreateReel = {
-                                        createMode = 2
+                                    onOpenCreatePoll = {
+                                        createMode = 3
                                         showCreateSheet = true
                                     },
                                     onOpenProfile = { uid -> vm.selectProfile(uid) }
                                 )
-                                ZuppyDest.MESSAGES -> MessagesScreen(viewModel = vm)
+                                ZuppyDest.MESSAGES -> MessagesScreen(
+                                    viewModel = vm,
+                                    onOpenUserProfile = { uid -> vm.selectProfile(uid) }
+                                )
                                 ZuppyDest.PROFILE -> ProfileScreen(
                                     viewModel = vm,
                                     targetUid = null,
@@ -936,7 +1363,11 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
             onAddAnotherAccount = { startAccountSwitch() },
             onSignOut = {
                 showAccountSwitcher = false
-                signOutUser(credentialManager.value, scope)
+                signOutUser(
+                    credentialManager = credentialManager.value,
+                    scope = scope,
+                    onBeforeSignOut = { vm.markOfflineNow() }
+                )
             }
         )
     }
@@ -967,7 +1398,13 @@ private fun ZuppyAuthenticatedShell(user: FirebaseUser) {
                     onResult = onComplete
                 )
             },
-            onSignOut = { signOutUser(credentialManager.value, scope) }
+            onSignOut = {
+                signOutUser(
+                    credentialManager = credentialManager.value,
+                    scope = scope,
+                    onBeforeSignOut = { vm.markOfflineNow() }
+                )
+            }
         )
     }
 }

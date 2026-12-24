@@ -2,11 +2,13 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,28 +25,39 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -59,7 +73,9 @@ import com.example.ui.components.ZuppyMediaImage
 import com.example.ui.theme.ZuppyAmber
 import com.example.ui.theme.ZuppyCoral
 import com.example.ui.theme.ZuppyMint
-import kotlinx.coroutines.delay
+import com.example.ui.theme.ZuppyStoryBrush
+
+private const val STORY_DURATION_MS = 8_000f
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,27 +84,83 @@ fun StoryViewerDialog(
     viewModel: ZuppyViewModel,
     onDismiss: () -> Unit
 ) {
-    val views by remember(story.id) { viewModel.observeStoryViews(story.id) }
+    val storiesState by viewModel.storiesState.collectAsStateWithLifecycle()
+    val authorStories = remember(storiesState, story.id, story.authorId, story.permanentHighlight, story.highlightTitle) {
+        val loaded = (storiesState as? UiState.Success)?.data.orEmpty()
+        val matching = loaded.filter { candidate ->
+            candidate.authorId == story.authorId &&
+                candidate.permanentHighlight == story.permanentHighlight &&
+                (!story.permanentHighlight || candidate.highlightTitle == story.highlightTitle)
+        }.sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+        when {
+            matching.isEmpty() -> listOf(story)
+            matching.any { it.id == story.id } -> matching
+            else -> matching + story
+        }
+    }
+
+    var currentStoryId by remember(story.id) { mutableStateOf(story.id) }
+    val currentIndex = authorStories.indexOfFirst { it.id == currentStoryId }.takeIf { it >= 0 } ?: 0
+    val currentStory = authorStories.getOrNull(currentIndex) ?: story
+
+    val views by remember(currentStory.id) { viewModel.observeStoryViews(currentStory.id) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
     val authorBadge = (usersState as? UiState.Success)?.data
-        ?.firstOrNull { it.uid == story.authorId }?.activeBadgeType()
-    val isOwnStory = story.authorId == viewModel.currentUserId
+        ?.firstOrNull { it.uid == currentStory.authorId }?.activeBadgeType()
+    val isOwnStory = currentStory.authorId == viewModel.currentUserId
 
-    var progress by remember(story.id) { mutableFloatStateOf(0f) }
+    var progress by remember(currentStory.id) { mutableFloatStateOf(0f) }
+    var isHolding by remember { mutableStateOf(false) }
     var replyText by remember { mutableStateOf("") }
     var showViewersSheet by remember { mutableStateOf(false) }
+    var showHighlightDialog by remember(currentStory.id) { mutableStateOf(false) }
 
-    LaunchedEffect(story.id) {
-        viewModel.recordStoryView(story)
-        val steps = 100
-        for (i in 1..steps) {
-            if (!showViewersSheet && replyText.isEmpty()) {
-                progress = i / steps.toFloat()
+    val latestAuthorStories by rememberUpdatedState(authorStories)
+    val latestCurrentIndex by rememberUpdatedState(currentIndex)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+
+    val isPaused = showViewersSheet || showHighlightDialog || replyText.isNotEmpty() || isHolding
+
+    LaunchedEffect(currentStory.id) {
+        viewModel.recordStoryView(currentStory)
+    }
+
+    LaunchedEffect(currentStory.id, isPaused) {
+        if (isPaused) return@LaunchedEffect
+        var lastFrameNanos = 0L
+        while (progress < 1f) {
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos != 0L) {
+                    val deltaMs = ((frameNanos - lastFrameNanos) / 1_000_000f).coerceIn(0f, 100f)
+                    progress = (progress + deltaMs / STORY_DURATION_MS).coerceIn(0f, 1f)
+                }
+                lastFrameNanos = frameNanos
             }
-            delay(80L)
         }
-        if (!showViewersSheet && replyText.isEmpty()) onDismiss()
+        val storiesList = latestAuthorStories
+        val idx = latestCurrentIndex
+        if (idx < storiesList.lastIndex) {
+            currentStoryId = storiesList[idx + 1].id
+        } else {
+            latestOnDismiss()
+        }
+    }
+
+    val goPrevious: () -> Unit = {
+        if (currentIndex > 0) {
+            currentStoryId = authorStories[currentIndex - 1].id
+        } else {
+            progress = 0f
+        }
+    }
+
+    val goNext: () -> Unit = {
+        if (currentIndex < authorStories.lastIndex) {
+            currentStoryId = authorStories[currentIndex + 1].id
+        } else {
+            onDismiss()
+        }
     }
 
     Dialog(
@@ -101,8 +173,8 @@ fun StoryViewerDialog(
                 .background(Color.Black)
         ) {
             ZuppyMediaImage(
-                mediaKey = story.mediaKey,
-                contentDescription = story.caption,
+                mediaKey = currentStory.mediaKey,
+                contentDescription = currentStory.caption,
                 modifier = Modifier.fillMaxSize()
             )
             Box(
@@ -111,7 +183,7 @@ fun StoryViewerDialog(
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                Color.Black.copy(alpha = 0.65f),
+                                Color.Black.copy(alpha = 0.72f),
                                 Color.Transparent,
                                 Color.Black.copy(alpha = 0.8f)
                             )
@@ -119,22 +191,49 @@ fun StoryViewerDialog(
                     )
             )
 
+            // Tap left/right to navigate between stories; hold to pause progress
+            var wasLongHold by remember { mutableStateOf(false) }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(currentStory.id, authorStories.size) {
+                        detectTapGestures(
+                            onPress = {
+                                val downAt = System.currentTimeMillis()
+                                wasLongHold = false
+                                isHolding = true
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    wasLongHold = (System.currentTimeMillis() - downAt) >= 280L
+                                    isHolding = false
+                                }
+                            },
+                            onTap = { offset ->
+                                if (wasLongHold) return@detectTapGestures
+                                if (offset.x < size.width * 0.32f) {
+                                    goPrevious()
+                                } else {
+                                    goNext()
+                                }
+                            }
+                        )
+                    }
+            )
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .systemBarsPadding()
-                    .padding(14.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(CircleShape),
-                        color = ZuppyCoral,
-                        trackColor = Color.White.copy(alpha = 0.35f)
+                    StoryProgressBar(
+                        totalSegments = authorStories.size,
+                        currentIndex = currentIndex,
+                        currentProgress = progress,
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     Row(
@@ -147,8 +246,8 @@ fun StoryViewerDialog(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             ZuppyAvatar(
-                                avatarKey = story.authorAvatarKey,
-                                displayName = story.authorName,
+                                avatarKey = currentStory.authorAvatarKey,
+                                displayName = currentStory.authorName,
                                 size = 38.dp
                             )
                             Column {
@@ -157,19 +256,22 @@ fun StoryViewerDialog(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = story.authorName,
+                                        text = currentStory.authorName,
                                         color = Color.White,
                                         style = MaterialTheme.typography.titleMedium
                                     )
                                     if (authorBadge != null) VerifiedBadge(badgeType = authorBadge)
                                 }
                                 Text(
-                                    text = if (story.permanentHighlight) {
-                                        "Destaque: ${story.highlightTitle.ifBlank { "Perfil" }}"
-                                    } else {
-                                        "${formatRelativeTime(story.createdAt)} · 24h"
+                                    text = buildString {
+                                        if (currentStory.permanentHighlight) {
+                                            append("Destaque: ${currentStory.highlightTitle.ifBlank { "Perfil" }}")
+                                        } else {
+                                            append("${formatRelativeTime(currentStory.createdAt)} · 24h")
+                                        }
+                                        if (isHolding) append(" · Pausado")
                                     },
-                                    color = Color.White.copy(alpha = 0.8f),
+                                    color = Color.White.copy(alpha = 0.85f),
                                     style = MaterialTheme.typography.labelMedium
                                 )
                             }
@@ -178,18 +280,12 @@ fun StoryViewerDialog(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (isOwnStory) {
                                 IconButton(
-                                    onClick = {
-                                        viewModel.toggleHighlight(
-                                            story = story,
-                                            title = story.highlightTitle.ifBlank { "Destaque" },
-                                            permanent = !story.permanentHighlight
-                                        )
-                                    }
+                                    onClick = { showHighlightDialog = true }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Bookmark,
                                         contentDescription = "Salvar em Destaque",
-                                        tint = if (story.permanentHighlight) ZuppyAmber else Color.White
+                                        tint = if (currentStory.permanentHighlight) ZuppyAmber else Color.White
                                     )
                                 }
                             }
@@ -201,13 +297,13 @@ fun StoryViewerDialog(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (story.caption.isNotBlank()) {
+                    if (currentStory.caption.isNotBlank()) {
                         Surface(
                             color = Color.Black.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(14.dp)
                         ) {
                             Text(
-                                text = story.caption,
+                                text = currentStory.caption,
                                 color = Color.White,
                                 style = MaterialTheme.typography.bodyLarge,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
@@ -228,9 +324,9 @@ fun StoryViewerDialog(
                                     .size(48.dp)
                                     .clickable {
                                         if (isOwnStory) {
-                                            viewModel.recordStoryView(story, reactionEmoji = emoji)
+                                            viewModel.recordStoryView(currentStory, reactionEmoji = emoji)
                                         } else {
-                                            viewModel.replyToStory(story, text = "", reactionEmoji = emoji)
+                                            viewModel.replyToStory(currentStory, text = "", reactionEmoji = emoji)
                                         }
                                     }
                             ) {
@@ -257,7 +353,7 @@ fun StoryViewerDialog(
                             ) {
                                 Icon(Icons.Rounded.Visibility, null, tint = ZuppyMint, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = "${views.size.coerceAtLeast(story.viewsCount.toInt())} visualizações",
+                                    text = "${views.size.coerceAtLeast(currentStory.viewsCount.toInt())} visualizações",
                                     color = Color.White,
                                     style = MaterialTheme.typography.labelLarge
                                 )
@@ -285,7 +381,7 @@ fun StoryViewerDialog(
                             IconButton(
                                 onClick = {
                                     if (replyText.isNotBlank()) {
-                                        viewModel.replyToStory(story, replyText)
+                                        viewModel.replyToStory(currentStory, replyText)
                                         replyText = ""
                                     }
                                 },
@@ -347,6 +443,108 @@ fun StoryViewerDialog(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+    if (showHighlightDialog) {
+        var titleInput by remember(currentStory.id) { mutableStateOf(currentStory.highlightTitle.ifBlank { "Novidades" }) }
+        val presets = remember { listOf("Viagens", "Novidades", "Dicas", "Favoritos") }
+        AlertDialog(
+            onDismissRequest = { showHighlightDialog = false },
+            title = { Text(if (currentStory.permanentHighlight) "Editar Destaque" else "Fixar nos Destaques") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = titleInput,
+                        onValueChange = { titleInput = it.take(30) },
+                        label = { Text("Título do destaque") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(presets) { preset ->
+                            FilterChip(
+                                selected = titleInput == preset,
+                                onClick = { titleInput = preset },
+                                label = { Text(preset) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.toggleHighlight(currentStory, titleInput.trim().ifBlank { "Destaque" }, true)
+                        showHighlightDialog = false
+                    }
+                ) {
+                    Text(if (currentStory.permanentHighlight) "Salvar título" else "Fixar")
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (currentStory.permanentHighlight) {
+                        TextButton(
+                            onClick = {
+                                viewModel.toggleHighlight(currentStory, "", false)
+                                showHighlightDialog = false
+                            }
+                        ) {
+                            Text("Remover", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    TextButton(onClick = { showHighlightDialog = false }) { Text("Cancelar") }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun StoryProgressBar(
+    totalSegments: Int,
+    currentIndex: Int,
+    currentProgress: Float,
+    modifier: Modifier = Modifier
+) {
+    val count = totalSegments.coerceAtLeast(1)
+    val safeIndex = currentIndex.coerceIn(0, count - 1)
+    val safeProgress = currentProgress.coerceIn(0f, 1f)
+    val segmentShape = RoundedCornerShape(999.dp)
+
+    Row(
+        modifier = modifier
+            .testTag("story_progress_bar")
+            .semantics {
+                contentDescription = "Progresso do story ${safeIndex + 1} de $count"
+                progressBarRangeInfo = ProgressBarRangeInfo(safeProgress, 0f..1f)
+            },
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        repeat(count) { index ->
+            val fillFraction = when {
+                index < safeIndex -> 1f
+                index == safeIndex -> safeProgress
+                else -> 0f
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(4.dp)
+                    .clip(segmentShape)
+                    .background(Color.White.copy(alpha = 0.30f))
+                    .testTag("story_progress_segment_$index")
+            ) {
+                if (fillFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(fillFraction)
+                            .clip(segmentShape)
+                            .background(ZuppyStoryBrush)
+                    )
                 }
             }
         }

@@ -128,10 +128,16 @@ fun onGoogleSignInClicked(
 fun signOutUser(
     credentialManager: CredentialManager,
     scope: CoroutineScope,
+    onBeforeSignOut: suspend () -> Unit = {},
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
         withContext(NonCancellable) {
+            try {
+                onBeforeSignOut()
+            } catch (e: Exception) {
+                Log.w("Auth", "Pre-sign-out hook failed: ${e.message}")
+            }
             try {
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
@@ -155,7 +161,9 @@ fun switchToGoogleAccount(
     scope: CoroutineScope,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
-    onAuthCancelled: () -> Unit
+    onAuthCancelled: () -> Unit,
+    onBeforeCommitAuth: suspend () -> Unit = {},
+    onCommitAuthFailed: () -> Unit = {}
 ) {
     val activity = context.findActivity() ?: run {
         onAuthError("Não foi possível trocar de conta sem um contexto de tela.")
@@ -174,6 +182,7 @@ fun switchToGoogleAccount(
         .build()
 
     scope.launch {
+        var committed = false
         try {
             try {
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
@@ -183,6 +192,8 @@ fun switchToGoogleAccount(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                onBeforeCommitAuth()
+                committed = true
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
@@ -194,6 +205,7 @@ fun switchToGoogleAccount(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (committed) onCommitAuthFailed()
             Log.e("Auth", "Account switch failed", e)
             onAuthError(e.localizedMessage ?: "Falha ao alterar conta Google.")
         }

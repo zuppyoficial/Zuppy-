@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Groups
@@ -67,6 +70,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -78,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -96,6 +101,7 @@ import com.example.data.AdminPeriod
 import com.example.data.AdminPermission
 import com.example.data.AdminRole
 import com.example.data.LegalDocument
+import com.example.data.ModerationAppeal
 import com.example.data.Post
 import com.example.data.Reel
 import com.example.data.SafetyReport
@@ -111,6 +117,7 @@ import com.example.data.roleDisplayName
 import com.example.ui.ZuppyViewModel
 import com.example.ui.components.ZuppyMediaImage
 import com.example.ui.components.ZuppyPillBadge
+import com.example.ui.components.rememberPresenceNowMs
 import kotlinx.coroutines.launch
 
 private enum class AdminTabKey(
@@ -125,6 +132,7 @@ private enum class AdminTabKey(
     SUPPORT("Moderação", "Central de Ajuda", Icons.Rounded.SupportAgent),
     SEALS("Moderação", "Selos e Verificação", Icons.Rounded.Verified),
     USERS("Moderação", "Usuários", Icons.Rounded.Group),
+    APPEALS("Moderação", "Apelações", Icons.Rounded.Gavel),
     POSTS("Moderação", "Publicações", Icons.Rounded.GridView),
     REELS("Moderação", "Reels", Icons.Rounded.PlayCircle),
     STORIES("Moderação", "Stories", Icons.Rounded.AutoAwesome),
@@ -177,8 +185,10 @@ fun AdminScreen(
     val adminAcceptances by viewModel.adminAcceptancesState.collectAsStateWithLifecycle()
     val adminDataRequests by viewModel.adminDataRequestsState.collectAsStateWithLifecycle()
     val announcementsState by viewModel.announcementsState.collectAsStateWithLifecycle()
+    val adminAppealsState by viewModel.adminModerationAppealsState.collectAsStateWithLifecycle()
 
     val users = (usersState as? UiState.Success)?.data.orEmpty()
+    val presenceNowMs = rememberPresenceNowMs()
     val verifiedBadgeMap = remember(users) { buildVerifiedBadgeMap(users) }
     val publicPosts = (publicPostsState as? UiState.Success)?.data.orEmpty()
     val posts = (postsState as? UiState.Success)?.data.orEmpty()
@@ -191,6 +201,8 @@ fun AdminScreen(
     val auditLogs = (auditLogsState as? UiState.Success)?.data.orEmpty()
     val supportTickets = (adminSupportTicketsState as? UiState.Success)?.data.orEmpty()
     val announcements = (announcementsState as? UiState.Success)?.data.orEmpty()
+    val appeals = (adminAppealsState as? UiState.Success)?.data.orEmpty()
+    val pendingAppealsCount = remember(appeals) { appeals.count { it.status == "PENDING" } }
 
     val canUsers = currentAdmin?.hasPermission(AdminPermission.MANAGE_USERS) == true
     val canReports = currentAdmin?.hasPermission(AdminPermission.MANAGE_REPORTS) == true
@@ -211,7 +223,7 @@ fun AdminScreen(
     val pendingReportsCount = remember(reports) { reports.count { AdminAnalytics.isReportPending(it.status) } }
     val pendingSupportCount = remember(supportTickets) { supportTickets.count { it.unreadByAdmin || it.status == "OPEN" } }
     val suspendedOrBannedUsers = remember(users) { users.filter { it.suspended || it.banned } }
-    val totalAlerts = (if (canReports) pendingReportsCount else 0) + (if (canSeals) pendingSeals.size else 0) + pendingSupportCount
+    val totalAlerts = (if (canReports) pendingReportsCount else 0) + (if (canSeals) pendingSeals.size else 0) + pendingSupportCount + (if (canUsers || isPrincipal) pendingAppealsCount else 0)
 
     var selectedPeriod by remember { mutableStateOf(AdminPeriod.DAILY) }
     val summary = remember(users, effectivePosts, reels, stories, reports) {
@@ -284,7 +296,14 @@ fun AdminScreen(
     var manualBadgeUser by remember { mutableStateOf<UserProfile?>(null) }
     var detailUser by remember { mutableStateOf<UserProfile?>(null) }
     var suspendTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var warnTargetUser by remember { mutableStateOf<UserProfile?>(null) }
     var banTargetUser by remember { mutableStateOf<UserProfile?>(null) }
+    var userActionLoading by remember { mutableStateOf(false) }
+    var userActionError by remember { mutableStateOf<String?>(null) }
+    var appealsFilter by remember { mutableStateOf("PENDING") }
+    var reviewingAppeal by remember { mutableStateOf<ModerationAppeal?>(null) }
+    var appealActionLoading by remember { mutableStateOf(false) }
+    var appealActionError by remember { mutableStateOf<String?>(null) }
     var decidingReport by remember { mutableStateOf<SafetyReport?>(null) }
     var hidePostTarget by remember { mutableStateOf<Post?>(null) }
     var deletePostTarget by remember { mutableStateOf<Post?>(null) }
@@ -294,8 +313,8 @@ fun AdminScreen(
     var reviewLogTarget by remember { mutableStateOf<AdminAuditLog?>(null) }
 
     val navItems = remember(
-        canStats, canReports, canSeals, canUsers, canPosts,
-        canStoriesReels, canComments, canAudit, pendingReportsCount, pendingSeals.size, pendingSupportCount, totalAlerts
+        canStats, canReports, canSeals, canUsers, isPrincipal, canPosts,
+        canStoriesReels, canComments, canAudit, pendingReportsCount, pendingSeals.size, pendingSupportCount, pendingAppealsCount, totalAlerts
     ) {
         buildList {
             if (canStats) {
@@ -306,10 +325,12 @@ fun AdminScreen(
             if (canReports) add(AdminNavItem(AdminTabKey.REPORTS, pendingReportsCount))
             add(AdminNavItem(AdminTabKey.SUPPORT, pendingSupportCount))
             if (canSeals) add(AdminNavItem(AdminTabKey.SEALS, pendingSeals.size))
-            if (canUsers) add(AdminNavItem(AdminTabKey.USERS))
+            if (canUsers || isPrincipal) {
+                add(AdminNavItem(AdminTabKey.USERS))
+                add(AdminNavItem(AdminTabKey.APPEALS, pendingAppealsCount))
+            }
             if (canPosts) add(AdminNavItem(AdminTabKey.POSTS))
             if (canStoriesReels) {
-                add(AdminNavItem(AdminTabKey.REELS))
                 add(AdminNavItem(AdminTabKey.STORIES))
             }
             if (canComments) add(AdminNavItem(AdminTabKey.COMMENTS))
@@ -383,7 +404,7 @@ fun AdminScreen(
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.background)
             ) {
-                // Executive Top Header Bar
+                // Single Executive Top Header Bar
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -391,50 +412,90 @@ fun AdminScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .statusBarsPadding()
                             .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("admin_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_back),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                         if (showMenuBtn && adminCheckState == AdminCheckState.AUTHORIZED) {
                             IconButton(
                                 onClick = { scope.launch { drawerState.open() } },
                                 modifier = Modifier.testTag("admin_menu_button")
                             ) {
-                                Icon(Icons.Rounded.Menu, "Menu administrativo")
+                                Icon(
+                                    imageVector = Icons.Rounded.Menu,
+                                    contentDescription = "Abrir menu administrativo",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.cd_back))
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(AdminBrightBlue, AdminPurple, AdminPink)
+                                    )
+                                )
+                                .padding(2.dp)
+                        ) {
+                            ZuppyMediaImage(
+                                mediaKey = platformSettings.logoKey.ifBlank { "mascot" },
+                                contentDescription = platformSettings.appName,
+                                modifier = Modifier.fillMaxSize().clip(CircleShape)
+                            )
                         }
-                        ZuppyMediaImage(
-                            mediaKey = platformSettings.logoKey.ifBlank { "mascot" },
-                            contentDescription = platformSettings.appName,
-                            modifier = Modifier.size(30.dp).clip(CircleShape)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "${platformSettings.appName.ifBlank { "Zuppy" }} Admin",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = activeTabKey.title,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (adminDarkMode) AdminBrightBlue else AdminPrimaryBlue,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         IconButton(
                             onClick = { adminDarkMode = !adminDarkMode },
                             modifier = Modifier.testTag("admin_theme_toggle")
                         ) {
-                            Icon(
-                                imageVector = if (adminDarkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                                contentDescription = if (adminDarkMode) "Tema claro" else "Tema escuro",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(34.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (adminDarkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                        contentDescription = if (adminDarkMode) "Alternar para tema claro" else "Alternar para tema escuro",
+                                        tint = if (adminDarkMode) AdminBrightBlue else AdminPrimaryBlue,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -590,43 +651,100 @@ fun AdminScreen(
                     AdminCheckState.AUTHORIZED -> Unit
                 }
 
-                // Compact quick-navigation strip (shown when persistent sidebar is hidden)
+                // Compact quick-navigation strip with right-edge scroll fade
                 if (showMenuBtn) {
-                    Row(
+                    val tabScrollState = rememberScrollState()
+                    val canScrollMore = tabScrollState.value < tabScrollState.maxValue
+                    val activeTabBrush = Brush.linearGradient(
+                        colors = listOf(AdminPrimaryBlue, AdminPurple)
+                    )
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surface)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        navItems.forEach { item ->
-                            val selected = activeTabKey == item.key
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier.clickable { selectedTabKey = item.key }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(tabScrollState)
+                                .padding(start = 12.dp, end = 28.dp, top = 8.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            navItems.forEach { item ->
+                                val selected = activeTabKey == item.key
+                                val tabShape = RoundedCornerShape(999.dp)
+                                Surface(
+                                    shape = tabShape,
+                                    color = if (selected) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant,
+                                    border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(tabShape)
+                                        .clickable { selectedTabKey = item.key }
+                                        .testTag("admin_tab_${item.key.name.lowercase()}")
                                 ) {
-                                    Icon(
-                                        imageVector = item.key.icon,
-                                        contentDescription = null,
-                                        tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = if (item.badgeCount > 0) "${item.key.title} (${item.badgeCount})" else item.key.title,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .then(
+                                                if (selected) Modifier.background(activeTabBrush)
+                                                else Modifier
+                                            )
+                                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = item.key.icon,
+                                            contentDescription = null,
+                                            tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = item.key.title,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        if (item.badgeCount > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(
+                                                        if (selected) Color.White.copy(alpha = 0.24f)
+                                                        else AdminPink
+                                                    )
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = item.badgeCount.toString(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
+                        }
+                        if (canScrollMore) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .width(42.dp)
+                                    .height(52.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(Color.Transparent, MaterialTheme.colorScheme.surface)
+                                        )
+                                    )
+                            )
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
@@ -634,8 +752,10 @@ fun AdminScreen(
 
                 // Active Section Content
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 36.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     when (activeTabKey) {
@@ -647,6 +767,9 @@ fun AdminScreen(
                             growthBuckets = growthBuckets,
                             activeAdminsCount = admins.count { it.isActive },
                             pendingSealsCount = pendingSeals.size,
+                            totalPolls = effectivePosts.count { it.hasPoll() },
+                            totalAlertsCount = totalAlerts,
+                            recentLogs = auditLogs.take(8),
                             announcements = announcements,
                             isPrincipalAdmin = isPrincipal,
                             onPublishAnnouncement = { title, message, severity ->
@@ -660,7 +783,20 @@ fun AdminScreen(
                             },
                             onOpenReports = { selectedTabKey = AdminTabKey.REPORTS },
                             onOpenSeals = { selectedTabKey = AdminTabKey.SEALS },
-                            onOpenAnalytics = { selectedTabKey = AdminTabKey.ANALYTICS }
+                            onOpenAnalytics = { selectedTabKey = AdminTabKey.ANALYTICS },
+                            onOpenHiddenPosts = {
+                                postsFilter = "HIDDEN"
+                                selectedTabKey = AdminTabKey.POSTS
+                            },
+                            onOpenSuspendedUsers = {
+                                usersFilter = "SUSPENDED"
+                                selectedTabKey = AdminTabKey.USERS
+                            },
+                            onOpenBannedUsers = {
+                                usersFilter = "BANNED"
+                                selectedTabKey = AdminTabKey.USERS
+                            },
+                            onOpenAlerts = { selectedTabKey = AdminTabKey.ALERTS }
                         )
 
                         AdminTabKey.ANALYTICS -> adminAnalyticsReportsTab(
@@ -680,12 +816,14 @@ fun AdminScreen(
                         AdminTabKey.ALERTS -> adminAlertsTab(
                             reports = if (canReports) reports else emptyList(),
                             pendingVerifications = if (canSeals) pendingSeals else emptyList(),
-                            suspendedUsers = if (canUsers) suspendedOrBannedUsers else emptyList(),
+                            suspendedUsers = if (canUsers || isPrincipal) suspendedOrBannedUsers else emptyList(),
+                            pendingAppealsCount = if (canUsers || isPrincipal) pendingAppealsCount else 0,
                             onJumpToTab = { oldIdx ->
                                 selectedTabKey = when (oldIdx) {
                                     2 -> AdminTabKey.REPORTS
                                     3 -> AdminTabKey.SEALS
                                     4 -> AdminTabKey.USERS
+                                    5 -> AdminTabKey.APPEALS
                                     else -> AdminTabKey.ALERTS
                                 }
                             }
@@ -749,18 +887,44 @@ fun AdminScreen(
                             userEmails = adminUserEmails,
                             admins = admins,
                             openReportsByUser = openReportsByUser,
+                            presenceNowMs = presenceNowMs,
                             searchQuery = usersSearch,
                             onSearchChange = { usersSearch = it },
                             selectedFilter = usersFilter,
                             onSelectFilter = { usersFilter = it },
                             canSeals = canSeals,
                             canManageRoles = isPrincipal,
+                            currentAdminUid = viewModel.currentUserId,
                             onViewProfile = { u -> onOpenUserProfile(u.uid.ifBlank { u.id }) },
                             onOpenDetail = { detailUser = it },
                             onManageBadge = { manualBadgeUser = it },
-                            onSuspendOrReactivate = { suspendTargetUser = it },
-                            onBanOrUnban = { banTargetUser = it },
+                            onSuspendOrReactivate = {
+                                userActionError = null
+                                userActionLoading = false
+                                suspendTargetUser = it
+                            },
+                            onWarnUser = {
+                                userActionError = null
+                                userActionLoading = false
+                                warnTargetUser = it
+                            },
+                            onBanOrUnban = {
+                                userActionError = null
+                                userActionLoading = false
+                                banTargetUser = it
+                            },
                             onManageRole = { selectedTabKey = AdminTabKey.TEAM }
+                        )
+
+                        AdminTabKey.APPEALS -> adminAppealsTab(
+                            appeals = appeals,
+                            statusFilter = appealsFilter,
+                            onSelectFilter = { appealsFilter = it },
+                            onOpenReview = {
+                                appealActionError = null
+                                appealActionLoading = false
+                                reviewingAppeal = it
+                            }
                         )
 
                         AdminTabKey.POSTS -> adminPostsModerationTab(
@@ -846,6 +1010,7 @@ fun AdminScreen(
                             admins = admins,
                             invites = invites,
                             users = users,
+                            presenceNowMs = presenceNowMs,
                             onOpenInviteDialog = { showInviteDialog = true },
                             onSendInviteEmail = { inv ->
                                 launchInviteMailIntent(context, inv.email, inv.role, viewModel.currentProfile.displayName)
@@ -930,14 +1095,108 @@ fun AdminScreen(
         }
 
         suspendTargetUser?.let { u ->
+            val willSuspend = !(u.suspended || u.banned)
+            if (willSuspend) {
+                AdminSuspendUserDialog(
+                    handle = u.handle,
+                    isLoading = userActionLoading,
+                    errorMessage = userActionError,
+                    onDismiss = {
+                        if (!userActionLoading) {
+                            suspendTargetUser = null
+                            userActionError = null
+                        }
+                    },
+                    onConfirm = { reason, durationHours ->
+                        userActionLoading = true
+                        userActionError = null
+                        viewModel.adminToggleSuspendUser(
+                            user = u,
+                            reason = reason,
+                            durationHours = durationHours,
+                            onResult = { res ->
+                                userActionLoading = false
+                                res.onFailure { err ->
+                                    userActionError = err.message ?: "Não foi possível suspender a conta."
+                                }
+                            },
+                            onDone = {
+                                suspendTargetUser = null
+                                userActionError = null
+                            }
+                        )
+                    }
+                )
+            } else {
+                AdminReasonActionDialog(
+                    title = "Reativar @${u.handle}?",
+                    subtitle = "A conta voltará ao status ativo imediatamente.",
+                    confirmLabel = "Reativar",
+                    requireReason = false,
+                    destructive = false,
+                    isLoading = userActionLoading,
+                    errorMessage = userActionError,
+                    onDismiss = {
+                        if (!userActionLoading) {
+                            suspendTargetUser = null
+                            userActionError = null
+                        }
+                    },
+                    onConfirm = { reason ->
+                        userActionLoading = true
+                        userActionError = null
+                        viewModel.adminToggleSuspendUser(
+                            user = u,
+                            reason = reason,
+                            durationHours = null,
+                            onResult = { res ->
+                                userActionLoading = false
+                                res.onFailure { err ->
+                                    userActionError = err.message ?: "Não foi possível reativar a conta."
+                                }
+                            },
+                            onDone = {
+                                suspendTargetUser = null
+                                userActionError = null
+                            }
+                        )
+                    }
+                )
+            }
+        }
+
+        warnTargetUser?.let { u ->
             AdminReasonActionDialog(
-                title = if (u.suspended || u.banned) "Reativar @${u.handle}?" else "Suspender @${u.handle}?",
-                subtitle = if (u.suspended || u.banned) "A conta voltará ao status ativo." else "Registre o motivo da suspensão na auditoria.",
-                confirmLabel = if (u.suspended || u.banned) "Reativar" else "Suspender",
-                destructive = !(u.suspended || u.banned),
-                onDismiss = { suspendTargetUser = null },
+                title = "Advertir @${u.handle}",
+                subtitle = "O usuário receberá um aviso oficial da moderação e a advertência ficará registrada no histórico da conta.",
+                confirmLabel = "Enviar advertência",
+                requireReason = true,
+                destructive = false,
+                isLoading = userActionLoading,
+                errorMessage = userActionError,
+                onDismiss = {
+                    if (!userActionLoading) {
+                        warnTargetUser = null
+                        userActionError = null
+                    }
+                },
                 onConfirm = { reason ->
-                    viewModel.adminToggleSuspendUser(u, reason) { suspendTargetUser = null }
+                    userActionLoading = true
+                    userActionError = null
+                    viewModel.adminWarnUser(
+                        user = u,
+                        reason = reason,
+                        onResult = { res ->
+                            userActionLoading = false
+                            res.onFailure { err ->
+                                userActionError = err.message ?: "Não foi possível enviar a advertência."
+                            }
+                        },
+                        onDone = {
+                            warnTargetUser = null
+                            userActionError = null
+                        }
+                    )
                 }
             )
         }
@@ -946,13 +1205,69 @@ fun AdminScreen(
             val willBan = !u.banned
             AdminReasonActionDialog(
                 title = if (willBan) "Banir conta @${u.handle}?" else "Revogar banimento de @${u.handle}?",
-                subtitle = if (willBan) "O banimento exige justificativa obrigatória e fica registrado no histórico imutável." else "A conta poderá voltar a acessar o Zuppy.",
+                subtitle = if (willBan) "O usuário será bloqueado com este motivo e poderá contestar enviando uma apelação." else "A conta poderá voltar a acessar o Zuppy.",
                 confirmLabel = if (willBan) "Banir conta" else "Desbanir",
                 requireReason = willBan,
                 destructive = willBan,
-                onDismiss = { banTargetUser = null },
+                isLoading = userActionLoading,
+                errorMessage = userActionError,
+                onDismiss = {
+                    if (!userActionLoading) {
+                        banTargetUser = null
+                        userActionError = null
+                    }
+                },
                 onConfirm = { reason ->
-                    viewModel.adminBanUser(u, willBan, reason) { banTargetUser = null }
+                    userActionLoading = true
+                    userActionError = null
+                    viewModel.adminBanUser(
+                        user = u,
+                        ban = willBan,
+                        reason = reason,
+                        onResult = { res ->
+                            userActionLoading = false
+                            res.onFailure { err ->
+                                userActionError = err.message ?: "Não foi possível banir/desbanir a conta."
+                            }
+                        },
+                        onDone = {
+                            banTargetUser = null
+                            userActionError = null
+                        }
+                    )
+                }
+            )
+        }
+
+        reviewingAppeal?.let { appeal ->
+            AdminAppealReviewDialog(
+                appeal = appeal,
+                isLoading = appealActionLoading,
+                errorMessage = appealActionError,
+                onDismiss = {
+                    if (!appealActionLoading) {
+                        reviewingAppeal = null
+                        appealActionError = null
+                    }
+                },
+                onDecision = { approve, note ->
+                    appealActionLoading = true
+                    appealActionError = null
+                    viewModel.adminReviewModerationAppeal(
+                        appeal = appeal,
+                        approve = approve,
+                        responseNote = note,
+                        onResult = { res ->
+                            appealActionLoading = false
+                            res.onFailure { err ->
+                                appealActionError = err.message ?: "Erro ao salvar decisão da apelação."
+                            }
+                        },
+                        onDone = {
+                            reviewingAppeal = null
+                            appealActionError = null
+                        }
+                    )
                 }
             )
         }
@@ -1180,6 +1495,8 @@ private fun AdminSidebarContent(
     Column(
         modifier = modifier
             .background(MaterialTheme.colorScheme.surface)
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1232,15 +1549,24 @@ private fun AdminSidebarContent(
             )
             itemsInSection.forEach { item ->
                 val selected = selectedKey == item.key
+                val itemShape = RoundedCornerShape(12.dp)
+                val selectedBrush = Brush.linearGradient(listOf(AdminPrimaryBlue, AdminPurple))
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    shape = itemShape,
+                    color = Color.Transparent,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clip(itemShape)
                         .clickable { onSelect(item.key) }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .then(
+                                if (selected) Modifier.background(selectedBrush)
+                                else Modifier
+                            )
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -1263,7 +1589,7 @@ private fun AdminSidebarContent(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(if (selected) Color.White else AdminStatusDanger)
+                                    .background(if (selected) Color.White.copy(alpha = 0.25f) else AdminPink)
                                     .padding(horizontal = 7.dp, vertical = 2.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1271,7 +1597,7 @@ private fun AdminSidebarContent(
                                     text = item.badgeCount.toString(),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.White
+                                    color = Color.White
                                 )
                             }
                         }

@@ -121,10 +121,19 @@ class LegalDocumentsTest {
         assertTrue(privacy.dpoEmail.contains("[PENDENTE:"))
         assertEquals(DefaultLegalDocuments.REAL_PRINCIPAL_CONTACT, privacy.contactEmail)
 
-        // About Zuppy institutional content & all 8 required features
+        // About Zuppy institutional content & all 9 required features
         assertEquals("Zuppy", about.appName)
-        assertTrue(about.content.contains("O Zuppy é uma rede social criada para conectar pessoas"))
-        assertEquals(8, DefaultLegalDocuments.appFeatures.size)
+        assertTrue(about.content.contains("A Zuppy é uma rede social criada para conectar pessoas"))
+        assertEquals(9, DefaultLegalDocuments.appFeatures.size)
+        assertTrue(DefaultLegalDocuments.appFeatures.contains("Zuppy Vídeos"))
+        assertTrue(!DefaultLegalDocuments.appFeatures.contains("Zuppy Reels"))
+        assertTrue(DefaultLegalDocuments.communityGuidelines.content.contains("Respeito e boa convivência"))
+        assertTrue(DefaultLegalDocuments.cookiesPolicy.content.contains("cookies"))
+        assertTrue(!DefaultLegalDocuments.isConfirmedPublicValue(DefaultLegalDocuments.PENDING_CONTROLLER_NAME))
+        assertTrue(!DefaultLegalDocuments.isInstitutionalEmail("pessoa@gmail.com"))
+        assertTrue(DefaultLegalDocuments.isInstitutionalEmail("contato@zuppy.app"))
+        assertTrue(!DefaultLegalDocuments.isSafePublicCnpj("123.456.789-00"))
+        assertTrue(DefaultLegalDocuments.isSafePublicCnpj("12.345.678/0001-90"))
         assertEquals(4, DataRequestType.entries.size)
     }
 

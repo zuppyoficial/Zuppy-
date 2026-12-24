@@ -356,7 +356,13 @@ fun AccountEditScreen(
                             it.copy(deactivated = next)
                         }
                         confirmDeactivate = false
-                        if (next) signOutUser(credentialManager.value, scope)
+                        if (next) {
+                            signOutUser(
+                                credentialManager = credentialManager.value,
+                                scope = scope,
+                                onBeforeSignOut = { viewModel.markOfflineNow() }
+                            )
+                        }
                     }
                 ) { Text(if (settings.deactivated) "Reativar" else "Confirmar", color = MaterialTheme.colorScheme.error) }
             },

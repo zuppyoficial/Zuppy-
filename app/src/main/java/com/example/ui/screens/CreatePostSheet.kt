@@ -6,6 +6,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,12 +23,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Drafts
 import androidx.compose.material.icons.rounded.Poll
@@ -47,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -56,20 +59,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.PostDraft
 import com.example.data.PostDraftsStore
-import com.example.data.ZuppyMediaCatalog
+import com.example.data.UiState
 import com.example.ui.ZuppyViewModel
+import com.example.ui.components.MentionSuggestionsRow
 import com.example.ui.components.ZuppyMediaImage
-import com.example.ui.theme.ZuppyCoral
+import com.example.ui.components.applyMentionSuggestion
+import com.example.ui.components.extractActiveMentionQuery
 import com.example.ui.theme.ZuppyMint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,10 +90,11 @@ fun CreateContentSheet(
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val usersState by viewModel.usersState.collectAsStateWithLifecycle()
+    val allUsers = (usersState as? UiState.Success)?.data.orEmpty()
     var mode by remember { mutableIntStateOf(if (initialMode in 0..2) initialMode else 0) }
     var caption by remember { mutableStateOf("") }
     var location by remember { mutableStateOf("") }
-    var isVideoPost by remember { mutableStateOf(false) }
     var enablePoll by remember { mutableStateOf(initialMode == 3) }
     var pollQuestion by remember { mutableStateOf("") }
     val pollOptions = remember { mutableStateListOf("", "") }
@@ -94,23 +104,34 @@ fun CreateContentSheet(
     var musicArtist by remember { mutableStateOf("Zuppy Beats") }
     var activeDraftId by remember { mutableStateOf<String?>(null) }
     var showDrafts by remember { mutableStateOf(initialMode == 4) }
-    var drafts by remember { mutableStateOf(PostDraftsStore.load(context, viewModel.currentUserId)) }
+    var drafts by remember { mutableStateOf<List<PostDraft>>(emptyList()) }
+    LaunchedEffect(context, viewModel.currentUserId) {
+        drafts = withContext(Dispatchers.IO) {
+            PostDraftsStore.load(context, viewModel.currentUserId)
+        }
+    }
     var draftMessage by remember { mutableStateOf<String?>(null) }
 
-    val selectedMedia = remember { mutableStateListOf("rooftop") }
+    val selectedMedia = remember { mutableStateListOf<String>() }
 
-    // Zero-permission Android Photo Picker
-    val photoPicker = rememberLauncherForActivityResult(
+    // Zero-permission Android Photo Picker (photos only from device gallery)
+    val singlePhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            val uriStr = uri.toString()
-            if (mode == 0 && selectedMedia.size < 5) {
-                selectedMedia.add(0, uriStr)
-            } else {
-                selectedMedia.clear()
-                selectedMedia.add(uriStr)
-            }
+            selectedMedia.clear()
+            selectedMedia.add(uri.toString())
+        }
+    }
+    val multiPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(5)
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            val remaining = (5 - selectedMedia.size).coerceAtLeast(0)
+            uris.map { it.toString() }
+                .filter { it !in selectedMedia }
+                .take(remaining)
+                .forEach { selectedMedia.add(it) }
         }
     }
 
@@ -183,9 +204,10 @@ fun CreateContentSheet(
                                             activeDraftId = d.id
                                             caption = d.caption
                                             location = d.location
-                                            isVideoPost = d.isVideo
                                             selectedMedia.clear()
-                                            selectedMedia.addAll(d.mediaKeys.ifEmpty { listOf("rooftop") })
+                                            selectedMedia.addAll(
+                                                d.mediaKeys.filter { it.startsWith("content://") || it.startsWith("http") || it.startsWith("file://") }
+                                            )
                                             enablePoll = d.pollQuestion.isNotBlank()
                                             pollQuestion = d.pollQuestion
                                             pollOptions.clear()
@@ -210,7 +232,7 @@ fun CreateContentSheet(
                                             )
                                             Text(
                                                 text = buildString {
-                                                    append("${d.mediaKeys.size} mídia(s)")
+                                                    append("${d.mediaKeys.size} foto(s)")
                                                     if (d.pollQuestion.isNotBlank()) append(" · com enquete")
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
@@ -256,70 +278,79 @@ fun CreateContentSheet(
                 }
             }
 
-            // Pick from device gallery (zero permission Photo Picker)
+            // Pick strictly photos from device gallery (zero permission Photo Picker)
             OutlinedButton(
                 onClick = {
-                    photoPicker.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
+                    val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    if (mode == 0) {
+                        if (selectedMedia.size < 5) multiPhotoPicker.launch(req)
+                    } else {
+                        singlePhotoPicker.launch(req)
+                    }
                 },
+                enabled = mode != 0 || selectedMedia.size < 5,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pick_gallery_media_button")
             ) {
                 Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = stringResource(R.string.cd_pick_media))
                 Spacer(modifier = Modifier.size(8.dp))
-                Text("Escolher foto da galeria")
+                Text(
+                    if (mode == 0) "Escolher fotos da galeria (${selectedMedia.size}/5)"
+                    else "Escolher foto da galeria"
+                )
             }
 
-            // Preset studio media selector (supports multi-select carousel up to 5)
-            Text(
-                text = if (mode == 0) "Ou selecione até 5 mídias (Carrossel)" else "Escolha a mídia",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(vertical = 2.dp)
-            ) {
-                items(ZuppyMediaCatalog.presetChoices, key = { it.first }) { (key, label) ->
-                    val chosen = key in selectedMedia
-                    Box(
-                        modifier = Modifier
-                            .size(width = 96.dp, height = 84.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .border(
-                                width = if (chosen) 2.5.dp else 1.dp,
-                                color = if (chosen) ZuppyCoral else MaterialTheme.colorScheme.outline,
-                                shape = RoundedCornerShape(14.dp)
+            if (selectedMedia.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Nenhuma foto selecionada. Escolha imagens da sua galeria para publicar.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp)
+                ) {
+                    items(selectedMedia.toList(), key = { it }) { uriStr ->
+                        Box(
+                            modifier = Modifier
+                                .size(width = 104.dp, height = 96.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                        ) {
+                            ZuppyMediaImage(
+                                mediaKey = uriStr,
+                                contentDescription = "Foto selecionada da galeria",
+                                modifier = Modifier.matchParentSize()
                             )
-                            .clickable {
-                                if (mode == 0) {
-                                    if (chosen && selectedMedia.size > 1) {
-                                        selectedMedia.remove(key)
-                                    } else if (!chosen && selectedMedia.size < 5) {
-                                        selectedMedia.add(key)
-                                    }
-                                } else {
-                                    selectedMedia.clear()
-                                    selectedMedia.add(key)
-                                }
-                            }
-                    ) {
-                        ZuppyMediaImage(
-                            mediaKey = key,
-                            contentDescription = label,
-                            modifier = Modifier.matchParentSize()
-                        )
-                        if (chosen) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = ZuppyMint,
+                            IconButton(
+                                onClick = { selectedMedia.remove(uriStr) },
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(6.dp)
-                                    .size(20.dp)
-                            )
+                                    .padding(2.dp)
+                                    .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Remover foto selecionada",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -328,12 +359,24 @@ fun CreateContentSheet(
             OutlinedTextField(
                 value = caption,
                 onValueChange = { caption = it },
-                label = { Text("Legenda, #hashtags e @marcações") },
+                label = { Text("Legenda, #hashtags e @menções") },
+                supportingText = { Text("Digite @usuario para mencionar alguém na publicação") },
                 minLines = 2,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("create_caption_input")
             )
+            val activeMentionQuery = remember(caption) { extractActiveMentionQuery(caption) }
+            if (activeMentionQuery != null) {
+                MentionSuggestionsRow(
+                    query = activeMentionQuery,
+                    users = allUsers,
+                    currentUserId = viewModel.currentUserId,
+                    onSelect = { user ->
+                        caption = applyMentionSuggestion(caption, user.handle)
+                    }
+                )
+            }
 
             when (mode) {
                 0 -> {
@@ -344,14 +387,6 @@ fun CreateContentSheet(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Marcar como vídeo", style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = isVideoPost, onCheckedChange = { isVideoPost = it })
-                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -450,8 +485,8 @@ fun CreateContentSheet(
                             id = activeDraftId ?: UUID.randomUUID().toString(),
                             caption = caption,
                             location = location,
-                            isVideo = isVideoPost,
-                            mediaKeys = selectedMedia.toList().ifEmpty { listOf("rooftop") },
+                            isVideo = false,
+                            mediaKeys = selectedMedia.toList(),
                             pollQuestion = if (enablePoll) pollQuestion.trim() else "",
                             pollOptions = if (enablePoll) pollOptions.toList() else emptyList()
                         )
@@ -472,8 +507,10 @@ fun CreateContentSheet(
             }
 
             Button(
+                enabled = selectedMedia.isNotEmpty(),
                 onClick = {
-                    val mediaList = selectedMedia.toList().ifEmpty { listOf("rooftop") }
+                    val mediaList = selectedMedia.toList()
+                    if (mediaList.isEmpty()) return@Button
                     when (mode) {
                         0 -> {
                             val cleanOpts = if (enablePoll) pollOptions.map { it.trim() }.filter { it.isNotBlank() } else emptyList()
@@ -482,7 +519,7 @@ fun CreateContentSheet(
                                 caption = caption,
                                 location = location,
                                 mediaKeys = mediaList,
-                                mediaType = if (isVideoPost) "VIDEO" else if (mediaList.size > 1) "CAROUSEL" else "PHOTO",
+                                mediaType = if (mediaList.size > 1) "CAROUSEL" else "PHOTO",
                                 pollQuestion = q,
                                 pollOptions = if (q.isNotBlank()) cleanOpts else emptyList()
                             )

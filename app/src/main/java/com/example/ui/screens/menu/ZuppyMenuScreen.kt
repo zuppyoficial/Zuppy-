@@ -41,8 +41,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -55,9 +57,12 @@ import com.example.data.DataRequestType
 import com.example.data.DefaultLegalDocuments
 import com.example.data.LegalDocId
 import com.example.data.UiState
+import com.example.data.VerificationBadgeType
+import com.example.data.isCurrentlyOnline
 import com.example.ui.ZuppyViewModel
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
+import com.example.ui.components.rememberPresenceNowMs
 import com.example.ui.screens.AboutZuppyOfficialScreen
 import com.example.ui.screens.LegalDocumentScreen
 import com.example.ui.screens.LgpdDataRequestScreen
@@ -74,7 +79,8 @@ fun ZuppyMenuScreen(
     onOpenNotifications: () -> Unit,
     onOpenAdmin: () -> Unit,
     onOpenVerification: () -> Unit,
-    onSwitchAccount: () -> Unit = {}
+    onSwitchAccount: () -> Unit = {},
+    onOpenUserProfile: (String) -> Unit = {}
 ) {
     val backStack = remember { mutableStateListOf(ZuppyMenuRoute.HOME) }
     val currentRoute = backStack.lastOrNull() ?: ZuppyMenuRoute.HOME
@@ -115,15 +121,26 @@ fun ZuppyMenuScreen(
         }
     }
 
-    val profile = (usersState as? UiState.Success)?.data
-        ?.firstOrNull { it.uid == viewModel.currentUserId } ?: viewModel.currentProfile
+    val allUsers = (usersState as? UiState.Success)?.data.orEmpty()
+    val profile = allUsers.firstOrNull { it.uid == viewModel.currentUserId } ?: viewModel.currentProfile
+    val officialAccount = remember(allUsers) {
+        allUsers.firstOrNull { it.handle.equals("zuppy", ignoreCase = true) }
+            ?: allUsers.firstOrNull { it.displayName.equals("Zuppy Oficial", ignoreCase = true) }
+            ?: allUsers.firstOrNull {
+                it.activeBadgeType() == VerificationBadgeType.OFFICIAL &&
+                    (it.handle.contains("zuppy", ignoreCase = true) || it.displayName.contains("zuppy", ignoreCase = true))
+            }
+    }
     val settings = (settingsState as? UiState.Success)?.data ?: viewModel.currentSettings
     val privateInfo = (privateInfoState as? UiState.Success)?.data
     val collections = (collectionsState as? UiState.Success)?.data.orEmpty()
     val myAcceptances = (acceptancesState as? UiState.Success)?.data.orEmpty()
     val termsDoc = legalDocuments[LegalDocId.TERMS_OF_USE.id] ?: DefaultLegalDocuments.termsOfUse
     val privacyDoc = legalDocuments[LegalDocId.PRIVACY_POLICY.id] ?: DefaultLegalDocuments.privacyPolicy
+    val guidelinesDoc = legalDocuments[LegalDocId.COMMUNITY_GUIDELINES.id] ?: DefaultLegalDocuments.communityGuidelines
+    val cookiesDoc = legalDocuments[LegalDocId.COOKIES_POLICY.id] ?: DefaultLegalDocuments.cookiesPolicy
     val aboutDoc = legalDocuments[LegalDocId.ABOUT_ZUPPY.id] ?: DefaultLegalDocuments.aboutZuppy
+    var startSupportChatOnOpen by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         when (currentRoute) {
@@ -152,11 +169,13 @@ fun ZuppyMenuScreen(
                                 modifier = Modifier.padding(16.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val presenceNowMs = rememberPresenceNowMs()
+                                val showOwnOnline = (settingsState as? UiState.Success)?.data?.showOnlineStatus ?: true
                                 ZuppyAvatar(
                                     avatarKey = profile.avatarKey,
                                     displayName = profile.displayName,
                                     size = 52.dp,
-                                    online = true
+                                    online = showOwnOnline && profile.isCurrentlyOnline(presenceNowMs)
                                 )
                                 Spacer(modifier = Modifier.width(14.dp))
                                 Column(modifier = Modifier.weight(1f)) {
@@ -370,7 +389,13 @@ fun ZuppyMenuScreen(
                                 subtitle = viewModel.currentUser.email.orEmpty(),
                                 destructive = true,
                                 tag = "menu_sign_out",
-                                onClick = { signOutUser(credentialManager.value, scope) }
+                                onClick = {
+                                    signOutUser(
+                                        credentialManager = credentialManager.value,
+                                        scope = scope,
+                                        onBeforeSignOut = { viewModel.markOfflineNow() }
+                                    )
+                                }
                             )
                         }
                     }
@@ -508,15 +533,32 @@ fun ZuppyMenuScreen(
                 viewModel = viewModel,
                 onBack = ::popRoute,
                 onOpenTerms = { navigateTo(ZuppyMenuRoute.TERMS_OF_USE) },
-                onOpenPrivacy = { navigateTo(ZuppyMenuRoute.PRIVACY_POLICY) }
+                onOpenPrivacy = { navigateTo(ZuppyMenuRoute.PRIVACY_POLICY) },
+                onOpenGuidelines = { navigateTo(ZuppyMenuRoute.COMMUNITY_GUIDELINES) },
+                onOpenSecurity = { navigateTo(ZuppyMenuRoute.SECURITY) },
+                openNewTicketOnStart = startSupportChatOnOpen,
+                onConsumeOpenNewTicket = { startSupportChatOnOpen = false }
             )
 
             ZuppyMenuRoute.ABOUT -> AboutZuppyOfficialScreen(
                 document = aboutDoc,
-                connectedEmail = viewModel.currentUser.email.orEmpty(),
+                officialAccount = officialAccount,
                 onBack = ::popRoute,
                 onOpenTerms = { navigateTo(ZuppyMenuRoute.TERMS_OF_USE) },
-                onOpenPrivacy = { navigateTo(ZuppyMenuRoute.PRIVACY_POLICY) }
+                onOpenPrivacy = { navigateTo(ZuppyMenuRoute.PRIVACY_POLICY) },
+                onOpenGuidelines = { navigateTo(ZuppyMenuRoute.COMMUNITY_GUIDELINES) },
+                onOpenCookies = { navigateTo(ZuppyMenuRoute.COOKIES_POLICY) },
+                onOpenPrivacySettings = { navigateTo(ZuppyMenuRoute.PRIVACY) },
+                onOpenSecurity = { navigateTo(ZuppyMenuRoute.SECURITY) },
+                onOpenOfficialProfile = { uid -> onOpenUserProfile(uid) },
+                onOpenHelpCenter = {
+                    startSupportChatOnOpen = false
+                    navigateTo(ZuppyMenuRoute.HELP)
+                },
+                onContactSupport = {
+                    startSupportChatOnOpen = true
+                    navigateTo(ZuppyMenuRoute.HELP)
+                }
             )
 
             ZuppyMenuRoute.TERMS_OF_USE -> LegalDocumentScreen(
@@ -526,6 +568,16 @@ fun ZuppyMenuScreen(
 
             ZuppyMenuRoute.PRIVACY_POLICY -> LegalDocumentScreen(
                 document = privacyDoc,
+                onBack = ::popRoute
+            )
+
+            ZuppyMenuRoute.COMMUNITY_GUIDELINES -> LegalDocumentScreen(
+                document = guidelinesDoc,
+                onBack = ::popRoute
+            )
+
+            ZuppyMenuRoute.COOKIES_POLICY -> LegalDocumentScreen(
+                document = cookiesDoc,
                 onBack = ::popRoute
             )
 

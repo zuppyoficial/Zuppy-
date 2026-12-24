@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -67,11 +68,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material.icons.rounded.AddReaction
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,12 +96,14 @@ import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.COMMENT_REACTION_EMOJIS
 import com.example.data.OfficialAnnouncement
 import com.example.data.PollVote
 import com.example.data.Post
@@ -106,15 +116,28 @@ import com.example.ui.components.EmptyStateCard
 import com.example.data.VerificationBadgeType
 import com.example.data.buildVerifiedBadgeMap
 import com.example.ui.components.BadgeMeaningDialog
+import androidx.compose.material.icons.rounded.Insights
+import com.example.ui.components.CreatorInsightsSheet
+import com.example.ui.components.MentionSuggestionsRow
+import com.example.ui.components.MentionableText
+import com.example.ui.components.PromotePostDialog
+import com.example.ui.components.SharePostSheet
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
 import com.example.ui.components.ZuppyMediaImage
 import com.example.ui.components.ZuppyPillBadge
+import com.example.ui.components.applyMentionSuggestion
+import com.example.ui.components.extractActiveMentionQuery
+import com.example.ui.theme.ZuppyBlueGray
 import com.example.ui.theme.ZuppyBrandBrush
+import com.example.ui.theme.ZuppyCardBorder
 import com.example.ui.theme.ZuppyCoral
-import com.example.ui.theme.ZuppyMint
+import com.example.ui.theme.ZuppyNeonBlue
+import com.example.ui.theme.ZuppyPink
 import com.example.ui.theme.ZuppyViolet
+import com.example.ui.theme.ZuppyVioletSoft
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -129,10 +152,19 @@ fun FeedScreen(
     val announcementsState by viewModel.announcementsState.collectAsStateWithLifecycle()
     val storiesState by viewModel.storiesState.collectAsStateWithLifecycle()
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
+    val followsState by viewModel.followsState.collectAsStateWithLifecycle()
     val privateInfoState by viewModel.privateInfoState.collectAsStateWithLifecycle()
     val likedPostIds by viewModel.likedPostIds.collectAsStateWithLifecycle()
 
     val users = (usersState as? UiState.Success)?.data.orEmpty()
+    val follows = (followsState as? UiState.Success)?.data.orEmpty()
+    val followerIdsOfMe = remember(follows, viewModel.currentUserId) {
+        follows.filter { it.targetId == viewModel.currentUserId }.map { it.followerId }.toSet()
+    }
+    val myUid = viewModel.currentUserId
+    val followingIds = remember(follows, myUid) {
+        follows.filter { it.followerId == myUid }.map { it.targetId }.toSet()
+    }
     val verifiedBadgeMap = remember(users) { buildVerifiedBadgeMap(users) }
     val blockedIds = (privateInfoState as? UiState.Success)?.data?.blockedUserIds.orEmpty()
     val savedIds = (privateInfoState as? UiState.Success)?.data?.savedPostIds.orEmpty()
@@ -140,25 +172,51 @@ fun FeedScreen(
         .filter { it.authorId !in blockedIds }
     val activeAnnouncements = (announcementsState as? UiState.Success)?.data.orEmpty()
         .filter { it.active }
+    val suggestedUsers = remember(users, followingIds, blockedIds, myUid) {
+        users.filter {
+            val uid = it.uid.ifBlank { it.id }
+            uid.isNotBlank() && uid != myUid && uid !in followingIds && uid !in blockedIds && !it.banned
+        }.sortedByDescending { it.followersCount }.take(10)
+    }
 
     var dismissedAnnouncementIds by remember { mutableStateOf(setOf<String>()) }
     val topAnnouncement = activeAnnouncements.firstOrNull { it.id !in dismissedAnnouncementIds }
 
+    var feedTab by remember { mutableIntStateOf(0) } // 0 = Para você, 1 = Seguindo
+    var isRefreshing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
     var commentingPost by remember { mutableStateOf<Post?>(null) }
+    var sharingPost by remember { mutableStateOf<Post?>(null) }
+    var promotingPost by remember { mutableStateOf<Post?>(null) }
+    var showInsightsSheet by remember { mutableStateOf(false) }
     var editingPost by remember { mutableStateOf<Post?>(null) }
     var reportingPost by remember { mutableStateOf<Post?>(null) }
     var inspectingBadge by remember { mutableStateOf<Pair<VerificationBadgeType, String>?>(null) }
+    val myVerifiedBadge = verifiedBadgeMap[myUid] ?: viewModel.currentProfile.activeBadgeType()
+    val canIPromote = myVerifiedBadge != null
 
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = {
+            scope.launch {
+                isRefreshing = true
+                delay(550)
+                isRefreshing = false
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 100.dp)
+        contentPadding = PaddingValues(bottom = 120.dp)
     ) {
         if (topAnnouncement != null) {
             item(key = "announcement_${topAnnouncement.id}") {
                 val accent = when (topAnnouncement.severity) {
-                    "ALERT" -> ZuppyCoral
-                    "UPDATE" -> ZuppyMint
-                    else -> ZuppyViolet
+                    "ALERT" -> ZuppyPink
+                    "UPDATE" -> ZuppyNeonBlue
+                    else -> ZuppyVioletSoft
                 }
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -216,7 +274,7 @@ fun FeedScreen(
         // Clean quick-action shortcuts
         item(key = "quick_shortcuts") {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val shortcuts = listOf(
@@ -226,21 +284,118 @@ fun FeedScreen(
                     Triple(4, "Rascunhos", Icons.Rounded.Drafts)
                 )
                 items(shortcuts, key = { it.first }) { (mode, label, icon) ->
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    val isPrimary = mode == 0
+                    val pillShape = RoundedCornerShape(999.dp)
+                    Box(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(pillShape)
                             .clickable { onOpenCreateMode(mode) }
-                            .testTag("feed_shortcut_$mode")
+                            .testTag("feed_shortcut_$mode"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Box(
+                            modifier = Modifier
+                                .then(
+                                    if (isPrimary) {
+                                        Modifier
+                                            .clip(pillShape)
+                                            .background(ZuppyBrandBrush)
+                                    } else {
+                                        Modifier
+                                            .clip(pillShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    }
+                                )
                         ) {
-                            Icon(icon, contentDescription = null, tint = ZuppyCoral, modifier = Modifier.size(16.dp))
-                            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            Surface(
+                                shape = pillShape,
+                                color = Color.Transparent,
+                                border = if (isPrimary) null else BorderStroke(1.dp, ZuppyCardBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = if (isPrimary) Color.White else when (mode) {
+                                            3 -> ZuppyNeonBlue
+                                            1 -> ZuppyVioletSoft
+                                            else -> ZuppyPink
+                                        },
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isPrimary) FontWeight.Bold else FontWeight.SemiBold
+                                        ),
+                                        color = if (isPrimary) Color.White else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Feed tabs: Para você / Seguindo
+        item(key = "feed_mode_tabs") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf("Para você", "Seguindo").forEachIndexed { idx, label ->
+                    val selected = feedTab == idx
+                    val tabShape = RoundedCornerShape(999.dp)
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(tabShape)
+                            .clickable { feedTab = idx }
+                            .testTag("feed_tab_$idx"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier.then(
+                                if (selected) {
+                                    Modifier
+                                        .clip(tabShape)
+                                        .background(ZuppyBrandBrush)
+                                } else {
+                                    Modifier
+                                        .clip(tabShape)
+                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f))
+                                }
+                            )
+                        ) {
+                            Surface(
+                                shape = tabShape,
+                                color = Color.Transparent,
+                                border = if (selected) null else BorderStroke(1.dp, ZuppyCardBorder)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) Color.White else ZuppyBlueGray,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -273,58 +428,128 @@ fun FeedScreen(
             }
 
             is UiState.Success -> {
-                val visiblePosts = state.data.filter { it.authorId !in blockedIds }
+                val basePosts = state.data.filter { it.authorId !in blockedIds }
+                val visiblePosts = if (feedTab == 1) {
+                    basePosts.filter { it.authorId in followingIds || it.authorId == myUid }
+                } else {
+                    basePosts.sortedByDescending { it.isActivelyPromoted() }
+                }
                 if (visiblePosts.isEmpty()) {
                     item(key = "empty_feed") {
                         EmptyStateCard(
-                            icon = Icons.Rounded.AutoAwesome,
-                            title = stringResource(R.string.empty_feed_title),
-                            subtitle = stringResource(R.string.empty_feed_desc),
+                            icon = if (feedTab == 1) Icons.Rounded.PersonAdd else Icons.Rounded.AutoAwesome,
+                            title = if (feedTab == 1) "Nada de quem você segue ainda" else stringResource(R.string.empty_feed_title),
+                            subtitle = if (feedTab == 1) {
+                                "Siga mais pessoas nas sugestões abaixo para ver as publicações delas aqui."
+                            } else {
+                                stringResource(R.string.empty_feed_desc)
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Button(
-                                onClick = { viewModel.publishStarterPack() },
-                                modifier = Modifier.testTag("publish_starter_pack_button"),
-                                shape = RoundedCornerShape(16.dp)
-                            ) {
-                                Text("Publicar boas-vindas com 1 toque")
+                            if (feedTab == 1) {
+                                Button(
+                                    onClick = { feedTab = 0 },
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.testTag("switch_to_for_you_button")
+                                ) {
+                                    Text("Explorar Para você")
+                                }
+                            } else {
+                                Button(
+                                    onClick = { viewModel.publishStarterPack() },
+                                    modifier = Modifier.testTag("publish_starter_pack_button"),
+                                    shape = RoundedCornerShape(16.dp)
+                                ) {
+                                    Text("Publicar boas-vindas com 1 toque")
+                                }
                             }
                         }
                     }
-                } else {
-                    items(visiblePosts, key = { it.id }) { post ->
-                        val author = users.firstOrNull { it.uid == post.authorId }
-                        LaunchedEffect(post.id) {
-                            viewModel.checkPostLiked(post.id)
+                    if (suggestedUsers.isNotEmpty()) {
+                        item(key = "suggested_users_empty") {
+                            SuggestedUsersSection(
+                                users = suggestedUsers,
+                                followerIdsOfMe = followerIdsOfMe,
+                                verifiedBadgeMap = verifiedBadgeMap,
+                                onFollow = { target -> viewModel.toggleFollow(target, false) },
+                                onOpenProfile = onOpenProfile
+                            )
                         }
-                        val pollVotes by remember(post.id, post.pollQuestion) {
-                            if (post.hasPoll()) viewModel.observePollVotes(post.id)
-                            else kotlinx.coroutines.flow.flowOf(emptyList())
-                        }.collectAsStateWithLifecycle(initialValue = emptyList())
-                        PostCard(
-                            post = post,
-                            isOwnPost = post.authorId == viewModel.currentUserId,
-                            badgeType = author?.activeBadgeType(),
-                            isLiked = post.id in likedPostIds,
-                            isSaved = post.id in savedIds,
-                            myUid = viewModel.currentUserId,
-                            pollVotes = pollVotes,
-                            onVotePoll = { idx -> viewModel.voteOnPoll(post.id, idx) },
-                            onTogglePin = { viewModel.togglePostPinned(post) },
-                            onLike = { viewModel.toggleLikePost(post) },
-                            onComment = { commentingPost = post },
-                            onShare = { viewModel.sharePost(post) },
-                            onSave = { viewModel.toggleSavePost(post.id, post.id in savedIds) },
-                            onOpenAuthor = { onOpenProfile(post.authorId) },
-                            onInspectBadge = { badge -> inspectingBadge = badge to post.authorName },
-                            onEdit = { editingPost = post },
-                            onDelete = { viewModel.deletePost(post) },
-                            onReport = { reportingPost = post }
-                        )
+                    }
+                } else {
+                    visiblePosts.forEachIndexed { index, post ->
+                        if (feedTab == 0 && index == 2 && suggestedUsers.isNotEmpty()) {
+                            item(key = "suggested_users_inline") {
+                                SuggestedUsersSection(
+                                    users = suggestedUsers,
+                                    followerIdsOfMe = followerIdsOfMe,
+                                    verifiedBadgeMap = verifiedBadgeMap,
+                                    onFollow = { target -> viewModel.toggleFollow(target, false) },
+                                    onOpenProfile = onOpenProfile
+                                )
+                            }
+                        }
+                        item(key = post.id) {
+                            val author = users.firstOrNull { it.uid == post.authorId }
+                            LaunchedEffect(post.id) {
+                                viewModel.checkPostLiked(post.id)
+                                viewModel.recordPromoView(post)
+                            }
+                            val pollVotes by remember(post.id, post.pollQuestion) {
+                                if (post.hasPoll()) viewModel.observePollVotes(post.id)
+                                else kotlinx.coroutines.flow.flowOf(emptyList())
+                            }.collectAsStateWithLifecycle(initialValue = emptyList())
+                            PostCard(
+                                post = post,
+                                isOwnPost = post.authorId == viewModel.currentUserId,
+                                badgeType = author?.activeBadgeType(),
+                                isLiked = post.id in likedPostIds,
+                                isSaved = post.id in savedIds,
+                                myUid = viewModel.currentUserId,
+                                allUsers = users,
+                                onOpenMention = onOpenProfile,
+                                canPromote = canIPromote && post.authorId == viewModel.currentUserId,
+                                pollVotes = pollVotes,
+                                onVotePoll = { idx -> viewModel.voteOnPoll(post.id, idx) },
+                                onTogglePin = { viewModel.togglePostPinned(post) },
+                                onPromote = { promotingPost = post },
+                                onOpenMetrics = { showInsightsSheet = true },
+                                onLike = { viewModel.toggleLikePost(post) },
+                                onComment = {
+                                    viewModel.recordPromoClick(post)
+                                    commentingPost = post
+                                },
+                                onShare = {
+                                    viewModel.recordPromoClick(post)
+                                    sharingPost = post
+                                },
+                                onSave = { viewModel.toggleSavePost(post.id, post.id in savedIds) },
+                                onOpenAuthor = {
+                                    viewModel.recordPromoClick(post)
+                                    onOpenProfile(post.authorId)
+                                },
+                                onInspectBadge = { badge -> inspectingBadge = badge to post.authorName },
+                                onEdit = { editingPost = post },
+                                onDelete = { viewModel.deletePost(post) },
+                                onReport = { reportingPost = post }
+                            )
+                        }
+                    }
+                    if (feedTab == 0 && visiblePosts.size <= 2 && suggestedUsers.isNotEmpty()) {
+                        item(key = "suggested_users_tail") {
+                            SuggestedUsersSection(
+                                users = suggestedUsers,
+                                followerIdsOfMe = followerIdsOfMe,
+                                verifiedBadgeMap = verifiedBadgeMap,
+                                onFollow = { target -> viewModel.toggleFollow(target, false) },
+                                onOpenProfile = onOpenProfile
+                            )
+                        }
                     }
                 }
             }
         }
+    }
     }
 
     // Comments Bottom Sheet
@@ -336,6 +561,8 @@ fun FeedScreen(
             verifiedBadgeMap = verifiedBadgeMap,
             onDismiss = { commentingPost = null },
             onSend = { text -> viewModel.addPostComment(post, text) },
+            onToggleLikeComment = { comment -> viewModel.toggleCommentLike(post.id, comment) },
+            onReactComment = { comment, emoji -> viewModel.toggleCommentReaction(post.id, comment, emoji) },
             onReportComment = { comment, reason ->
                 val snippet = comment.text.trim().take(80)
                 val formatted = "[Comentário de @${comment.authorHandle}] $reason" +
@@ -345,12 +572,55 @@ fun FeedScreen(
         )
     }
 
+    // Share Post Sheet (Direct to Messages or Link)
+    sharingPost?.let { post ->
+        SharePostSheet(
+            post = post,
+            users = users,
+            currentUid = viewModel.currentUserId,
+            blockedIds = blockedIds,
+            verifiedBadgeMap = verifiedBadgeMap,
+            onSendToUser = { target, note -> viewModel.sharePostToUser(post, target, note) },
+            onIncrementLinkShare = { viewModel.sharePost(post) },
+            onDismiss = { sharingPost = null }
+        )
+    }
+
     inspectingBadge?.let { (badge, ownerName) ->
         BadgeMeaningDialog(
             badgeType = badge,
             ownerName = ownerName,
             onDismiss = { inspectingBadge = null }
         )
+    }
+
+    promotingPost?.let { post ->
+        val badge = myVerifiedBadge
+        if (badge != null) {
+            PromotePostDialog(
+                post = post,
+                badgeType = badge,
+                onPromote = { label, hours -> viewModel.setPostPromoted(post, true, label, hours) },
+                onStopPromotion = { viewModel.setPostPromoted(post, false) },
+                onDismiss = { promotingPost = null }
+            )
+        }
+    }
+
+    if (showInsightsSheet) {
+        val badge = myVerifiedBadge
+        if (badge != null) {
+            val allPosts = (postsState as? UiState.Success)?.data.orEmpty()
+            CreatorInsightsSheet(
+                posts = allPosts.filter { it.authorId == viewModel.currentUserId },
+                badgeType = badge,
+                onManagePromotion = { post ->
+                    showInsightsSheet = false
+                    promotingPost = post
+                },
+                onDismiss = { showInsightsSheet = false }
+            )
+        }
     }
 
     // Edit Post Dialog
@@ -365,10 +635,22 @@ fun FeedScreen(
                     OutlinedTextField(
                         value = caption,
                         onValueChange = { caption = it },
-                        label = { Text("Legenda e #hashtags") },
+                        label = { Text("Legenda, #hashtags e @menções") },
+                        supportingText = { Text("Use @usuario para mencionar alguém") },
                         minLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    val editMentionQuery = remember(caption) { extractActiveMentionQuery(caption) }
+                    if (editMentionQuery != null) {
+                        MentionSuggestionsRow(
+                            query = editMentionQuery,
+                            users = users,
+                            currentUserId = viewModel.currentUserId,
+                            onSelect = { user ->
+                                caption = applyMentionSuggestion(caption, user.handle)
+                            }
+                        )
+                    }
                     OutlinedTextField(
                         value = location,
                         onValueChange = { location = it },
@@ -414,15 +696,15 @@ private fun StoriesTray(
     LazyRow(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(top = 12.dp, bottom = 8.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "add_story") {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .width(72.dp)
+                    .width(74.dp)
                     .clickable(onClick = onCreateStory)
                     .testTag("add_story_button")
             ) {
@@ -430,11 +712,15 @@ private fun StoriesTray(
                     ZuppyAvatar(
                         avatarKey = currentProfile.avatarKey,
                         displayName = "Seu story",
-                        size = 58.dp
+                        size = 56.dp,
+                        showStoryRing = true
                     )
                     Box(
                         modifier = Modifier
                             .size(22.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.background)
+                            .padding(2.dp)
                             .clip(CircleShape)
                             .background(ZuppyBrandBrush),
                         contentAlignment = Alignment.Center
@@ -443,16 +729,21 @@ private fun StoriesTray(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = "Adicionar story",
                             tint = Color.White,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = "Seu story",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
                 )
             }
         }
@@ -461,29 +752,34 @@ private fun StoriesTray(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .width(72.dp)
+                    .width(74.dp)
                     .clickable { onOpenStory(story) }
             ) {
                 ZuppyAvatar(
                     avatarKey = story.authorAvatarKey,
                     displayName = story.authorName,
-                    size = 54.dp,
+                    size = 56.dp,
                     showStoryRing = true
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.Center
                 ) {
                     Text(
                         text = story.authorHandle.ifBlank { story.authorName },
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     verifiedBadgeMap[story.authorId]?.let { badge ->
-                        VerifiedBadge(badgeType = badge, size = 14.dp)
+                        Spacer(modifier = Modifier.width(2.dp))
+                        VerifiedBadge(badgeType = badge, size = 12.dp)
                     }
                 }
             }
@@ -499,9 +795,14 @@ fun PostCard(
     isLiked: Boolean,
     isSaved: Boolean,
     myUid: String = "",
+    allUsers: List<UserProfile> = emptyList(),
+    onOpenMention: ((String) -> Unit)? = null,
+    canPromote: Boolean = false,
     pollVotes: List<PollVote> = emptyList(),
     onVotePoll: (Int) -> Unit = {},
     onTogglePin: () -> Unit = {},
+    onPromote: (() -> Unit)? = null,
+    onOpenMetrics: (() -> Unit)? = null,
     onLike: () -> Unit,
     onComment: () -> Unit,
     onShare: () -> Unit,
@@ -514,6 +815,10 @@ fun PostCard(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var showHeartBurst by remember { mutableStateOf(false) }
+    val isPromoted = post.isActivelyPromoted()
+    val promoAccent = ZuppyVioletSoft
+    val cardShape = RoundedCornerShape(22.dp)
+    val relativeTime = formatRelativeTime(post.createdAt)
 
     LaunchedEffect(showHeartBurst) {
         if (showHeartBurst) {
@@ -526,8 +831,12 @@ fun PostCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp),
-        shape = MaterialTheme.shapes.large,
+        shape = cardShape,
         color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (isPromoted) 1.dp else 0.85.dp,
+            color = if (isPromoted) ZuppyVioletSoft.copy(alpha = 0.42f) else ZuppyCardBorder.copy(alpha = 0.78f)
+        ),
         tonalElevation = 1.dp
     ) {
         Column {
@@ -548,19 +857,24 @@ fun PostCard(
                     ZuppyAvatar(
                         avatarKey = post.authorAvatarKey,
                         displayName = post.authorName,
-                        size = 40.dp,
+                        size = 42.dp,
                         showStoryRing = false
                     )
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Text(
                                 text = post.authorName,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             if (badgeType != null) {
                                 VerifiedBadge(
@@ -572,13 +886,45 @@ fun PostCard(
                             if (post.pinned) {
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer
+                                    color = ZuppyViolet.copy(alpha = 0.16f)
                                 ) {
                                     Text(
                                         text = "Fixado",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = ZuppyVioletSoft,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
+                                }
+                            }
+                            if (isPromoted) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = ZuppyViolet.copy(alpha = 0.14f),
+                                    border = BorderStroke(0.75.dp, ZuppyVioletSoft.copy(alpha = 0.28f)),
+                                    modifier = Modifier.testTag("promoted_badge_${post.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Campaign,
+                                            contentDescription = null,
+                                            tint = ZuppyVioletSoft,
+                                            modifier = Modifier.size(10.dp)
+                                        )
+                                        Text(
+                                            text = "Promovido",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = ZuppyVioletSoft,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -590,21 +936,23 @@ fun PostCard(
                                 Icon(
                                     imageVector = Icons.Rounded.LocationOn,
                                     contentDescription = null,
-                                    tint = ZuppyMint,
+                                    tint = ZuppyNeonBlue,
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
-                                    text = post.location,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = "${post.location} · $relativeTime",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                    color = ZuppyBlueGray,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             } else {
                                 Text(
-                                    text = "@${post.authorHandle} · ${formatRelativeTime(post.createdAt)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = "@${post.authorHandle} · $relativeTime",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                    color = ZuppyBlueGray,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -623,6 +971,34 @@ fun PostCard(
                         onDismissRequest = { menuExpanded = false }
                     ) {
                         if (isOwnPost) {
+                            if (canPromote && onPromote != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (isPromoted) "Gerenciar promoção" else "Promover publicação",
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = promoAccent
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Rounded.Campaign, null, tint = promoAccent) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onPromote()
+                                    },
+                                    modifier = Modifier.testTag("menu_promote_post_${post.id}")
+                                )
+                                if (post.promoted && onOpenMetrics != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Ver métricas (${post.promoViewsCount} views)") },
+                                        leadingIcon = { Icon(Icons.Rounded.Insights, null, tint = promoAccent) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onOpenMetrics()
+                                        },
+                                        modifier = Modifier.testTag("menu_metrics_post_${post.id}")
+                                    )
+                                }
+                            }
                             DropdownMenuItem(
                                 text = { Text(if (post.pinned) "Desafixar do perfil" else "Fixar no topo do perfil") },
                                 leadingIcon = { Icon(Icons.Rounded.PushPin, null) },
@@ -661,7 +1037,7 @@ fun PostCard(
                 }
             }
 
-            // Media (Single / Carousel / Video badge)
+            // Media (Single / Carousel)
             val slides = post.mediaKeys.ifEmpty { listOf("rooftop") }
             val pagerState = rememberPagerState(pageCount = { slides.size })
             Box(
@@ -707,22 +1083,6 @@ fun PostCard(
                     }
                 }
 
-                if (post.mediaType == "VIDEO") {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(12.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color.Black.copy(alpha = 0.62f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.PlayArrow, null, tint = ZuppyMint, modifier = Modifier.size(16.dp))
-                            Text("Vídeo", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-
                 // Double-tap heart animation
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showHeartBurst,
@@ -744,8 +1104,9 @@ fun PostCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.Center
+                        .padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     repeat(slides.size) { idx ->
                         val active = pagerState.currentPage == idx
@@ -753,10 +1114,11 @@ fun PostCard(
                             modifier = Modifier
                                 .padding(horizontal = 3.dp)
                                 .height(6.dp)
-                                .width(if (active) 18.dp else 6.dp)
+                                .width(if (active) 20.dp else 6.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (active) ZuppyCoral else MaterialTheme.colorScheme.outline
+                                .then(
+                                    if (active) Modifier.background(ZuppyBrandBrush)
+                                    else Modifier.background(MaterialTheme.colorScheme.outlineVariant)
                                 )
                         )
                     }
@@ -767,36 +1129,49 @@ fun PostCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onLike, modifier = Modifier.testTag("like_post_${post.id}")) {
                     Icon(
                         imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = stringResource(R.string.cd_like),
-                        tint = if (isLiked) ZuppyCoral else MaterialTheme.colorScheme.onSurface
+                        tint = if (isLiked) ZuppyPink else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
                 Text(
                     text = post.likesCount.toString(),
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = if (isLiked) ZuppyPink else ZuppyBlueGray
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 IconButton(onClick = onComment, modifier = Modifier.testTag("comment_post_${post.id}")) {
                     Icon(
                         imageVector = Icons.Outlined.ChatBubbleOutline,
-                        contentDescription = stringResource(R.string.cd_comment)
+                        contentDescription = stringResource(R.string.cd_comment),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
                 Text(
                     text = post.commentsCount.toString(),
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = ZuppyBlueGray
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 IconButton(onClick = onShare) {
                     Icon(
                         imageVector = Icons.Outlined.Share,
-                        contentDescription = stringResource(R.string.cd_share)
+                        contentDescription = stringResource(R.string.cd_share),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
@@ -804,30 +1179,23 @@ fun PostCard(
                     Icon(
                         imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
                         contentDescription = stringResource(R.string.cd_save),
-                        tint = if (isSaved) ZuppyMint else MaterialTheme.colorScheme.onSurface
+                        tint = if (isSaved) ZuppyNeonBlue else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
 
-            // Caption & Hashtags
+            // Caption, @Mentions & #Hashtags
             if (post.caption.isNotBlank()) {
-                val formatted = buildAnnotatedString {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        append("@${post.authorHandle}  ")
-                    }
-                    post.caption.split(" ").forEachIndexed { idx, word ->
-                        if (idx > 0) append(" ")
-                        when {
-                            word.startsWith("#") -> withStyle(SpanStyle(color = ZuppyMint, fontWeight = FontWeight.SemiBold)) { append(word) }
-                            word.startsWith("@") -> withStyle(SpanStyle(color = ZuppyViolet, fontWeight = FontWeight.SemiBold)) { append(word) }
-                            else -> append(word)
-                        }
-                    }
-                }
-                Text(
-                    text = formatted,
+                MentionableText(
+                    text = post.caption,
+                    users = allUsers,
+                    onOpenProfile = { uid -> onOpenMention?.invoke(uid) },
+                    leadingAuthorHandle = post.authorHandle,
+                    leadingAuthorUid = post.authorId,
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp)
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 14.dp)
                 )
             }
 
@@ -903,7 +1271,7 @@ fun PostCard(
                                                 .fillMaxWidth()
                                                 .height(5.dp)
                                                 .clip(CircleShape),
-                                            color = if (selected) ZuppyCoral else ZuppyMint,
+                                            color = if (selected) ZuppyPink else ZuppyNeonBlue,
                                             trackColor = MaterialTheme.colorScheme.surfaceVariant
                                         )
                                     }
@@ -919,25 +1287,22 @@ fun PostCard(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = formatRelativeTime(post.createdAt),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (post.mediaType == "CAROUSEL") {
+            if (post.mediaType == "CAROUSEL") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     ZuppyPillBadge(
                         label = "Carrossel",
                         containerColor = ZuppyViolet.copy(alpha = 0.16f),
-                        contentColor = ZuppyViolet
+                        contentColor = ZuppyVioletSoft
                     )
                 }
+            } else {
+                Spacer(modifier = Modifier.height(12.dp))
             }
         }
     }
@@ -952,12 +1317,16 @@ fun CommentsSheet(
     verifiedBadgeMap: Map<String, VerificationBadgeType> = emptyMap(),
     onDismiss: () -> Unit,
     onSend: (String) -> Unit,
+    onToggleLikeComment: ((com.example.data.Comment) -> Unit)? = null,
+    onReactComment: ((com.example.data.Comment, String) -> Unit)? = null,
     onReportComment: ((com.example.data.Comment, String) -> Unit)? = null
 ) {
     val comments by commentsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     var draft by remember { mutableStateOf("") }
     var replyingTo by remember { mutableStateOf<com.example.data.Comment?>(null) }
+    var reactingCommentId by remember { mutableStateOf<String?>(null) }
     var reportingComment by remember { mutableStateOf<com.example.data.Comment?>(null) }
+    var reportSentNotice by remember { mutableStateOf<String?>(null) }
     var inspectingBadge by remember { mutableStateOf<Pair<VerificationBadgeType, String>?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -975,6 +1344,7 @@ fun CommentsSheet(
             onDismiss = { reportingComment = null },
             onSubmit = { reason ->
                 onReportComment?.invoke(comment, reason)
+                reportSentNotice = "Denúncia enviada para análise da equipe Zuppy."
                 reportingComment = null
             }
         )
@@ -996,6 +1366,46 @@ fun CommentsSheet(
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(bottom = 12.dp)
             )
+
+            reportSentNotice?.let { notice ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ZuppyNeonBlue.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, ZuppyNeonBlue.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .testTag("comment_report_confirmation")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Flag,
+                            contentDescription = null,
+                            tint = ZuppyNeonBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { reportSentNotice = null }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Fechar aviso",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
 
             LazyColumn(
                 modifier = Modifier
@@ -1084,7 +1494,7 @@ fun CommentsSheet(
 
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier.padding(top = 2.dp)
                                 ) {
                                     Text(
@@ -1092,6 +1502,60 @@ fun CommentsSheet(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (onToggleLikeComment != null) {
+                                        val isLikedByMe = c.isLikedBy(currentUid)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { onToggleLikeComment(c) }
+                                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                                .testTag("comment_like_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isLikedByMe) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                                contentDescription = "Curtir comentário",
+                                                tint = if (isLikedByMe) ZuppyCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            if (c.likesCount > 0) {
+                                                Text(
+                                                    text = c.likesCount.toString(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (isLikedByMe) ZuppyCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (onReactComment != null) {
+                                        val myReaction = c.reactionBy(currentUid)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    reactingCommentId = if (reactingCommentId == c.id) null else c.id
+                                                }
+                                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                                .testTag("comment_react_toggle")
+                                        ) {
+                                            if (myReaction.isNotBlank()) {
+                                                Text(text = myReaction, fontSize = 13.sp)
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.AddReaction,
+                                                    contentDescription = "Reagir ao comentário",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
                                         text = "Responder",
                                         style = MaterialTheme.typography.labelSmall,
@@ -1106,20 +1570,104 @@ fun CommentsSheet(
                                                     draft = prefix + draft.trimStart()
                                                 }
                                             }
+                                            .padding(horizontal = 4.dp, vertical = 4.dp)
                                             .testTag("comment_reply_button")
                                     )
-                                    if (onReportComment != null && (currentUid.isBlank() || c.authorId != currentUid)) {
-                                        Text(
-                                            text = "Denunciar",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.9f),
+                                    if (onReportComment != null) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                                             modifier = Modifier
                                                 .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(8.dp))
                                                 .clickable { reportingComment = c }
+                                                .padding(horizontal = 4.dp, vertical = 4.dp)
                                                 .testTag("comment_report_button")
-                                        )
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Flag,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "Denunciar",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
                                     }
+                                }
+
+                                val reactionCounts = remember(c.reactionUsers) { c.reactionCounts() }
+                                if (reactionCounts.isNotEmpty() && onReactComment != null) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    ) {
+                                        reactionCounts.forEach { (emoji, count) ->
+                                            val mine = c.reactionBy(currentUid) == emoji
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (mine) ZuppyViolet.copy(alpha = 0.22f)
+                                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (mine) ZuppyViolet else MaterialTheme.colorScheme.outlineVariant
+                                                ),
+                                                modifier = Modifier.clickable { onReactComment(c, emoji) }
+                                            ) {
+                                                Text(
+                                                    text = "$emoji $count",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (reactingCommentId == c.id && onReactComment != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.padding(top = 6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            COMMENT_REACTION_EMOJIS.forEach { emoji ->
+                                                Text(
+                                                    text = emoji,
+                                                    fontSize = 18.sp,
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .clip(CircleShape)
+                                                        .clickable {
+                                                            onReactComment(c, emoji)
+                                                            reactingCommentId = null
+                                                        }
+                                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (onReportComment != null) {
+                                IconButton(
+                                    onClick = { reportingComment = c },
+                                    modifier = Modifier.testTag("comment_report_icon_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Flag,
+                                        contentDescription = "Denunciar comentário de @$handleLabel",
+                                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
                         }
@@ -1265,3 +1813,113 @@ fun ReportDialog(
         }
     )
 }
+
+@Composable
+private fun SuggestedUsersSection(
+    users: List<UserProfile>,
+    followerIdsOfMe: Set<String>,
+    verifiedBadgeMap: Map<String, VerificationBadgeType>,
+    onFollow: (UserProfile) -> Unit,
+    onOpenProfile: (String) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag("suggested_users_section")
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PersonAdd,
+                    contentDescription = null,
+                    tint = ZuppyViolet,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Sugestões para seguir",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(users, key = { it.uid.ifBlank { it.id } }) { user ->
+                    val uid = user.uid.ifBlank { user.id }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .width(142.dp)
+                            .clickable { onOpenProfile(uid) }
+                            .testTag("suggested_user_card_$uid")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ZuppyAvatar(
+                                avatarKey = user.avatarKey,
+                                displayName = user.displayName,
+                                size = 52.dp
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = user.displayName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                verifiedBadgeMap[uid]?.let { badge ->
+                                    VerifiedBadge(badgeType = badge, size = 12.dp)
+                                }
+                            }
+                            Text(
+                                text = "@${user.handle}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Button(
+                                onClick = { onFollow(user) },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("suggested_follow_button_$uid")
+                            ) {
+                                Text(
+                                    text = if (uid in followerIdsOfMe) "Seguir de volta" else "Seguir",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

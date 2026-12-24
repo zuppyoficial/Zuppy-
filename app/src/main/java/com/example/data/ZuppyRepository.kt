@@ -89,7 +89,9 @@ class ZuppyRepository(
                     "verified" to false,
                     "badgeType" to "NONE",
                     "online" to true,
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
                     "suspended" to false,
+                    "profileCompleted" to false,
                     "followersCount" to 0L,
                     "followingCount" to 0L,
                     "postsCount" to 0L,
@@ -100,7 +102,11 @@ class ZuppyRepository(
             } else {
                 val shouldShowOnline = existingSettings?.showOnlineStatus ?: true
                 userRef.update(
-                    mapOf("online" to shouldShowOnline, "updatedAt" to FieldValue.serverTimestamp())
+                    mapOf(
+                        "online" to shouldShowOnline,
+                        "lastSeenAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 ).await()
             }
         } catch (e: CancellationException) {
@@ -177,23 +183,133 @@ class ZuppyRepository(
         bio: String,
         avatarKey: String,
         coverKey: String,
-        privateAccount: Boolean
+        privateAccount: Boolean,
+        bioLink: String = ""
     ): Result<Unit> = runCatchingMutation(OperationType.UPDATE, "users") {
         val uid = requireUserId()
         val safeName = displayName.trim().take(60).ifBlank { "Criador Zuppy" }
         val safeHandle = handle.trim().lowercase(Locale.ROOT)
             .replace(Regex("[^a-z0-9._]"), "").take(30).ifBlank { "zuppyuser" }
+        val rawLink = bioLink.trim()
+        val normalizedLink = when {
+            rawLink.isEmpty() -> ""
+            rawLink.startsWith("http://", ignoreCase = true) || rawLink.startsWith("https://", ignoreCase = true) -> rawLink
+            rawLink.contains("://") -> throw IllegalArgumentException("Use apenas links http:// ou https:// na bio.")
+            rawLink.contains("javascript:", ignoreCase = true) || rawLink.contains("data:", ignoreCase = true) ->
+                throw IllegalArgumentException("Link inválido. Use um endereço https:// válido.")
+            else -> "https://$rawLink"
+        }
+        if (normalizedLink.isNotEmpty()) {
+            if (normalizedLink.length > 200 || !Regex("^https?://[^\\s]+$").matches(normalizedLink)) {
+                throw IllegalArgumentException("Informe um link válido (ex.: https://seusite.com).")
+            }
+        }
+        val previousSnap = runCatching { db.collection("users").document(uid).get().await() }.getOrNull()
+        val oldMentions = extractMentions(previousSnap?.getString("bio").orEmpty()).toSet()
+        val trimmedBio = bio.trim().take(240)
+        val newMentions = extractMentions(trimmedBio).filter { it !in oldMentions }
+        val normalizedHandle = if (safeHandle.length < 2) "${safeHandle}z" else safeHandle
+        val normalizedAvatar = avatarKey.take(500).ifBlank { "mascot" }
         db.collection("users").document(uid).update(
             mapOf(
                 "displayName" to safeName,
-                "handle" to if (safeHandle.length < 2) "${safeHandle}z" else safeHandle,
-                "bio" to bio.trim().take(240),
-                "avatarKey" to avatarKey.take(500).ifBlank { "mascot" },
+                "handle" to normalizedHandle,
+                "bio" to trimmedBio,
+                "bioLink" to normalizedLink,
+                "avatarKey" to normalizedAvatar,
                 "coverKey" to coverKey.take(500).ifBlank { "cover" },
                 "privateAccount" to privateAccount,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
+        if (newMentions.isNotEmpty()) {
+            val actor = UserProfile(
+                uid = uid,
+                displayName = safeName,
+                handle = normalizedHandle,
+                avatarKey = normalizedAvatar
+            )
+            notifyMentionedUsers(
+                handles = newMentions,
+                actor = actor,
+                message = "@$normalizedHandle mencionou você na biografia.",
+                targetId = uid
+            )
+        }
+    }
+
+    suspend fun isHandleAvailable(rawHandle: String, currentUid: String): Result<Boolean> =
+        try {
+            val safeHandle = normalizeUsernameHandle(rawHandle)
+            if (validateUsernameHandle(safeHandle) != null) {
+                Result.success(false)
+            } else {
+                val matches = db.collection("users")
+                    .whereEqualTo("handle", safeHandle)
+                    .get()
+                    .await()
+                Result.success(matches.documents.none { it.id != currentUid })
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "users")
+            Result.failure(e)
+        }
+
+    suspend fun completeProfileOnboarding(
+        user: FirebaseUser,
+        displayName: String,
+        rawHandle: String
+    ): Result<Unit> = runCatchingMutation(OperationType.WRITE, "users/${user.uid}") {
+        val uid = requireUserId()
+        val safeName = displayName.trim()
+        validateDisplayName(safeName)?.let { throw IllegalArgumentException(it) }
+        val safeHandle = normalizeUsernameHandle(rawHandle)
+        validateUsernameHandle(safeHandle)?.let { throw IllegalArgumentException(it) }
+
+        val matches = db.collection("users")
+            .whereEqualTo("handle", safeHandle)
+            .get()
+            .await()
+        if (matches.documents.any { it.id != uid }) {
+            throw IllegalArgumentException("O nome de usuário @$safeHandle já está em uso. Escolha outro.")
+        }
+
+        val userRef = db.collection("users").document(uid)
+        val snap = userRef.get().await()
+        if (snap.exists()) {
+            userRef.update(
+                mapOf(
+                    "displayName" to safeName,
+                    "handle" to safeHandle,
+                    "profileCompleted" to true,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            val payload = mapOf(
+                "uid" to uid,
+                "displayName" to safeName,
+                "handle" to safeHandle,
+                "bio" to "Olá! Cheguei no Zuppy ✨",
+                "avatarKey" to "mascot",
+                "coverKey" to "cover",
+                "privateAccount" to false,
+                "verified" to false,
+                "badgeType" to "NONE",
+                "online" to true,
+                "lastSeenAt" to FieldValue.serverTimestamp(),
+                "suspended" to false,
+                "profileCompleted" to true,
+                "followersCount" to 0L,
+                "followingCount" to 0L,
+                "postsCount" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            userRef.set(payload).await()
+        }
     }
 
     suspend fun toggleFollow(myProfile: UserProfile, target: UserProfile, isCurrentlyFollowing: Boolean): Result<Unit> =
@@ -303,7 +419,6 @@ class ZuppyRepository(
             val docRef = db.collection("posts").document()
             val safeMedia = mediaKeys.filter { it.isNotBlank() }.take(5).ifEmpty { listOf("rooftop") }
             val resolvedType = when {
-                mediaType == "VIDEO" -> "VIDEO"
                 safeMedia.size > 1 -> "CAROUSEL"
                 else -> "PHOTO"
             }
@@ -338,6 +453,15 @@ class ZuppyRepository(
             db.collection("users").document(uid).update(
                 mapOf("postsCount" to FieldValue.increment(1), "updatedAt" to FieldValue.serverTimestamp())
             ).await()
+            if (tagged.isNotEmpty()) {
+                val senderHandle = author.handle.trim().ifBlank { "zuppy" }
+                notifyMentionedUsers(
+                    handles = tagged,
+                    actor = author,
+                    message = "@$senderHandle mencionou você em uma publicação.",
+                    targetId = docRef.id
+                )
+            }
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -357,6 +481,32 @@ class ZuppyRepository(
                 )
             ).await()
         }
+
+    suspend fun setPostPromoted(
+        postId: String,
+        promoted: Boolean,
+        label: String = "Destaque",
+        durationHours: Int = 24
+    ): Result<Unit> = runCatchingMutation(OperationType.UPDATE, "posts/$postId") {
+        requireUserId()
+        val payload = if (promoted) {
+            val expiresAt = Timestamp(Date(System.currentTimeMillis() + durationHours.coerceIn(1, 720) * 3600L * 1000L))
+            mapOf<String, Any>(
+                "promoted" to true,
+                "promotedLabel" to label.trim().ifBlank { "Destaque" }.take(30),
+                "promotedUntil" to expiresAt,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        } else {
+            mapOf<String, Any?>(
+                "promoted" to false,
+                "promotedLabel" to "",
+                "promotedUntil" to null,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        }
+        db.collection("posts").document(postId).update(payload).await()
+    }
 
     fun observePollVotes(postId: String, uid: String): Flow<List<PollVote>> =
         db.collection("posts").document(postId).collection("pollVotes")
@@ -437,16 +587,32 @@ class ZuppyRepository(
 
     suspend fun updatePost(postId: String, caption: String, location: String): Result<Unit> =
         runCatchingMutation(OperationType.UPDATE, "posts/$postId") {
-            requireUserId()
+            val uid = requireUserId()
+            val prevPostSnap = runCatching { db.collection("posts").document(postId).get().await() }.getOrNull()
+            val oldMentions = extractMentions(prevPostSnap?.getString("caption").orEmpty()).toSet()
+            val newTagged = extractMentions(caption)
+            val addedMentions = newTagged.filter { it !in oldMentions }
             db.collection("posts").document(postId).update(
                 mapOf(
                     "caption" to caption.trim().take(1000),
                     "hashtags" to extractHashtags(caption),
-                    "taggedUsers" to extractMentions(caption),
+                    "taggedUsers" to newTagged,
                     "location" to location.trim().take(80),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            if (addedMentions.isNotEmpty()) {
+                val actorSnap = runCatching { db.collection("users").document(uid).get().await() }.getOrNull()
+                val actor = actorSnap?.toObject(UserProfile::class.java)
+                    ?: UserProfile(uid = uid, displayName = "Zuppy", handle = "zuppy")
+                val senderHandle = actor.handle.trim().ifBlank { "zuppy" }
+                notifyMentionedUsers(
+                    handles = addedMentions,
+                    actor = actor,
+                    message = "@$senderHandle mencionou você em uma publicação.",
+                    targetId = postId
+                )
+            }
         }
 
     suspend fun deletePost(postId: String, authorId: String): Result<Unit> =
@@ -549,6 +715,84 @@ class ZuppyRepository(
             }
         }
 
+    suspend fun toggleCommentLike(postId: String, comment: Comment): Result<Unit> =
+        runCatchingMutation(OperationType.UPDATE, "posts/$postId/comments/${comment.id}") {
+            val uid = requireUserId()
+            val ref = db.collection("posts").document(postId).collection("comments").document(comment.id)
+            val alreadyLiked = comment.isLikedBy(uid)
+            val fieldValue: Any = if (alreadyLiked) FieldValue.delete() else true
+            ref.update(com.google.firebase.firestore.FieldPath.of("likeUsers", uid), fieldValue).await()
+        }
+
+    suspend fun toggleCommentReaction(postId: String, comment: Comment, emoji: String): Result<Unit> =
+        runCatchingMutation(OperationType.UPDATE, "posts/$postId/comments/${comment.id}") {
+            val uid = requireUserId()
+            require(emoji in COMMENT_REACTION_EMOJIS) { "Emoji não suportado." }
+            val ref = db.collection("posts").document(postId).collection("comments").document(comment.id)
+            val currentEmoji = comment.reactionBy(uid)
+            val fieldValue: Any = if (currentEmoji == emoji) FieldValue.delete() else emoji
+            ref.update(com.google.firebase.firestore.FieldPath.of("reactionUsers", uid), fieldValue).await()
+        }
+
+    suspend fun sharePostToUser(
+        post: Post,
+        sender: UserProfile,
+        target: UserProfile,
+        note: String = ""
+    ): Result<Unit> = runCatchingMutation(OperationType.WRITE, "chats") {
+        val uid = requireUserId()
+        val targetUid = target.uid.ifBlank { target.id }
+        val chat = getOrCreateChat(sender, target).getOrThrow()
+        val sorted = chat.participantIds
+        val authorTag = if (post.authorHandle.isNotBlank()) "@${post.authorHandle}" else post.authorName
+        val cleanNote = note.trim().take(240)
+        val msgPayload = mutableMapOf<String, Any>(
+            "participantIds" to sorted,
+            "senderId" to uid,
+            "messageType" to "POST_SHARE",
+            "sharedPostId" to post.id.take(128),
+            "sharedPostAuthor" to authorTag.take(80),
+            "sharedPostCaption" to post.caption.trim().take(240),
+            "seen" to false,
+            "deleted" to false,
+            "audioDurationSec" to 0L,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        if (cleanNote.isNotBlank()) msgPayload["text"] = cleanNote
+        val firstMedia = post.mediaKeys.firstOrNull().orEmpty()
+        if (firstMedia.isNotBlank()) msgPayload["mediaKey"] = firstMedia.take(500)
+
+        db.collection("chats").document(chat.id).collection("messages").document().set(msgPayload).await()
+        val preview = if (cleanNote.isNotBlank()) {
+            "📤 $authorTag: ${cleanNote.take(80)}"
+        } else {
+            "📤 Compartilhou um post de $authorTag"
+        }
+        db.collection("chats").document(chat.id).update(
+            mapOf(
+                "lastMessageText" to preview.take(120),
+                "lastMessageType" to "POST_SHARE",
+                "lastSenderId" to uid,
+                "unreadBy" to listOf(targetUid),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        runCatching {
+            db.collection("posts").document(post.id).update(
+                mapOf("sharesCount" to FieldValue.increment(1), "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+        }
+        if (targetUid != uid) {
+            sendNotification(
+                recipientId = targetUid,
+                actor = sender,
+                type = "MESSAGE",
+                message = "${sender.displayName} compartilhou uma publicação com você",
+                targetId = chat.id
+            )
+        }
+    }
+
     suspend fun incrementPostShare(postId: String): Result<Unit> =
         runCatchingMutation(OperationType.UPDATE, "posts/$postId") {
             requireUserId()
@@ -556,6 +800,26 @@ class ZuppyRepository(
                 mapOf("sharesCount" to FieldValue.increment(1), "updatedAt" to FieldValue.serverTimestamp())
             ).await()
         }
+
+    suspend fun incrementPromoViews(postId: String) {
+        if (postId.isBlank()) return
+        runCatching {
+            requireUserId()
+            db.collection("posts").document(postId).update(
+                mapOf("promoViewsCount" to FieldValue.increment(1), "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+        }
+    }
+
+    suspend fun incrementPromoClicks(postId: String) {
+        if (postId.isBlank()) return
+        runCatching {
+            requireUserId()
+            db.collection("posts").document(postId).update(
+                mapOf("promoClicksCount" to FieldValue.increment(1), "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+        }
+    }
 
     // --- Stories & Highlights ---
 
@@ -648,7 +912,7 @@ class ZuppyRepository(
             ).await()
         }
 
-    // --- Zuppy Reels ---
+    // --- Zuppy Vídeos ---
 
     fun observeReels(uid: String): Flow<List<Reel>> =
         db.collection("reels")
@@ -692,6 +956,12 @@ class ZuppyRepository(
             )
         ).await()
     }
+
+    suspend fun deleteReel(reelId: String): Result<Unit> =
+        runCatchingMutation(OperationType.DELETE, "reels/$reelId") {
+            requireUserId()
+            db.collection("reels").document(reelId).delete().await()
+        }
 
     suspend fun incrementReelView(reelId: String): Result<Unit> =
         runCatchingMutation(OperationType.UPDATE, "reels/$reelId") {
@@ -902,6 +1172,7 @@ class ZuppyRepository(
             "PHOTO" -> "📷 Foto"
             "AUDIO" -> "🎤 Áudio (${audioDurationSec}s)"
             "STICKER" -> "✨ Figurinha: $text"
+            "POST_SHARE" -> "📤 Publicação compartilhada"
             else -> text.trim().take(120)
         }
         db.collection("chats").document(chat.id).update(
@@ -1033,6 +1304,44 @@ class ZuppyRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, "notifications")
         }
+    }
+
+    private suspend fun notifyMentionedUsers(
+        handles: List<String>,
+        actor: UserProfile,
+        message: String,
+        targetId: String
+    ) {
+        val currentUid = auth.currentUser?.uid ?: return
+        val notifiedUids = mutableSetOf<String>()
+        handles.map { it.trim().trimStart('@').lowercase(Locale.ROOT) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(10)
+            .forEach { handle ->
+                try {
+                    val matches = db.collection("users")
+                        .whereEqualTo("handle", handle)
+                        .get()
+                        .await()
+                    matches.documents.forEach { doc ->
+                        val recipientId = doc.id
+                        if (recipientId.isNotBlank() && recipientId != currentUid && notifiedUids.add(recipientId)) {
+                            sendNotification(
+                                recipientId = recipientId,
+                                actor = actor,
+                                type = "TAG",
+                                message = message.take(200),
+                                targetId = targetId
+                            )
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Best-effort mention notification; never fail the parent mutation.
+                }
+            }
     }
 
     suspend fun markAllNotificationsRead(notifications: List<AppNotification>): Result<Unit> =
@@ -1363,23 +1672,43 @@ class ZuppyRepository(
     suspend fun adminToggleUserSuspended(
         targetUid: String,
         suspend: Boolean,
-        reason: String = ""
+        reason: String = "",
+        durationHours: Long? = null
     ): Result<Unit> =
         runCatchingMutation(OperationType.UPDATE, "users/$targetUid") {
-            requireUserId()
+            val actorUid = requireUserId()
+            if (targetUid.isBlank()) {
+                throw IllegalArgumentException("ID do usuário inválido.")
+            }
+            if (targetUid == actorUid) {
+                throw IllegalArgumentException("Você não pode suspender a própria conta administrativa.")
+            }
             val cleanReason = reason.trim().take(300)
-            val updates = mutableMapOf<String, Any>(
+            if (suspend && cleanReason.length < 5) {
+                throw IllegalArgumentException("Informe uma justificativa com pelo menos 5 caracteres para suspender a conta.")
+            }
+            val untilTimestamp = if (suspend && durationHours != null && durationHours > 0L) {
+                Timestamp(java.util.Date(System.currentTimeMillis() + durationHours * 3_600_000L))
+            } else {
+                null
+            }
+            val updates = mutableMapOf<String, Any?>(
                 "suspended" to suspend,
                 "suspendReason" to if (suspend) cleanReason else "",
+                "suspendedUntil" to untilTimestamp,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (!suspend) {
+            if (suspend) {
+                updates["online"] = false
+            } else {
                 updates["banned"] = false
                 updates["banReason"] = ""
+                updates["bannedAt"] = null
             }
             db.collection("users").document(targetUid).update(updates).await()
+            val deadlineText = untilTimestamp?.let { " até ${formatFullDateTime(it)}" }.orEmpty()
             val details = if (suspend) {
-                "Conta suspensa pela moderação" + if (cleanReason.isNotBlank()) " — $cleanReason" else ""
+                "Conta suspensa pela moderação$deadlineText" + if (cleanReason.isNotBlank()) " — $cleanReason" else ""
             } else {
                 "Conta reativada pela moderação" + if (cleanReason.isNotBlank()) " — $cleanReason" else ""
             }
@@ -1389,6 +1718,58 @@ class ZuppyRepository(
                 targetUid,
                 details.take(300)
             )
+            val actorName = auth.currentUser?.displayName?.trim()?.take(60)?.ifBlank { "Moderação Zuppy" } ?: "Moderação Zuppy"
+            sendNotification(
+                recipientId = targetUid,
+                actor = UserProfile(uid = actorUid, displayName = actorName, handle = "zuppy_admin"),
+                type = "MODERATION",
+                message = if (suspend) {
+                    "Sua conta foi suspensa$deadlineText: $cleanReason. Você pode enviar uma apelação."
+                } else {
+                    "Sua conta foi reativada pela moderação. Bem-vindo(a) de volta!"
+                },
+                targetId = targetUid
+            )
+        }
+
+    suspend fun adminWarnUser(
+        targetUid: String,
+        reason: String
+    ): Result<Unit> =
+        runCatchingMutation(OperationType.UPDATE, "users/$targetUid") {
+            val actorUid = requireUserId()
+            if (targetUid.isBlank()) {
+                throw IllegalArgumentException("ID do usuário inválido.")
+            }
+            if (targetUid == actorUid) {
+                throw IllegalArgumentException("Você não pode enviar advertência para a própria conta.")
+            }
+            val cleanReason = reason.trim().take(300)
+            if (cleanReason.length < 5) {
+                throw IllegalArgumentException("Informe um motivo com pelo menos 5 caracteres para advertir o usuário.")
+            }
+            db.collection("users").document(targetUid).update(
+                mapOf(
+                    "warningsCount" to FieldValue.increment(1),
+                    "lastWarningReason" to cleanReason,
+                    "lastWarningAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logAdminAction(
+                "WARN_USER",
+                "USER",
+                targetUid,
+                "Advertência enviada — $cleanReason".take(300)
+            )
+            val actorName = auth.currentUser?.displayName?.trim()?.take(60)?.ifBlank { "Moderação Zuppy" } ?: "Moderação Zuppy"
+            sendNotification(
+                recipientId = targetUid,
+                actor = UserProfile(uid = actorUid, displayName = actorName, handle = "zuppy_admin"),
+                type = "MODERATION",
+                message = "Advertência da moderação: $cleanReason",
+                targetId = targetUid
+            )
         }
 
     suspend fun adminBanUser(
@@ -1397,12 +1778,18 @@ class ZuppyRepository(
         reason: String
     ): Result<Unit> =
         runCatchingMutation(OperationType.UPDATE, "users/$targetUid") {
-            requireUserId()
+            val actorUid = requireUserId()
+            if (targetUid.isBlank()) {
+                throw IllegalArgumentException("ID do usuário inválido.")
+            }
+            if (targetUid == actorUid) {
+                throw IllegalArgumentException("Você não pode banir a própria conta administrativa.")
+            }
             val cleanReason = reason.trim().take(300)
             if (ban && cleanReason.length < 5) {
                 throw IllegalArgumentException("Informe uma justificativa com pelo menos 5 caracteres para banir a conta.")
             }
-            val updates = mutableMapOf<String, Any>(
+            val updates = mutableMapOf<String, Any?>(
                 "banned" to ban,
                 "suspended" to ban,
                 "banReason" to if (ban) cleanReason else "",
@@ -1410,6 +1797,12 @@ class ZuppyRepository(
             )
             if (ban) {
                 updates["bannedAt"] = FieldValue.serverTimestamp()
+                updates["suspendedUntil"] = null
+                updates["online"] = false
+            } else {
+                updates["suspendReason"] = ""
+                updates["suspendedUntil"] = null
+                updates["bannedAt"] = null
             }
             db.collection("users").document(targetUid).update(updates).await()
             logAdminAction(
@@ -1418,7 +1811,127 @@ class ZuppyRepository(
                 targetUid,
                 (if (ban) "Conta BANIDA — $cleanReason" else "Banimento revogado" + if (cleanReason.isNotBlank()) " — $cleanReason" else "").take(300)
             )
+            val actorName = auth.currentUser?.displayName?.trim()?.take(60)?.ifBlank { "Moderação Zuppy" } ?: "Moderação Zuppy"
+            sendNotification(
+                recipientId = targetUid,
+                actor = UserProfile(uid = actorUid, displayName = actorName, handle = "zuppy_admin"),
+                type = "MODERATION",
+                message = if (ban) {
+                    "Sua conta foi banida: $cleanReason. Você pode enviar uma apelação."
+                } else {
+                    "O banimento da sua conta foi revogado pela moderação."
+                },
+                targetId = targetUid
+            )
         }
+
+    fun observeMyModerationAppeals(uid: String): Flow<List<ModerationAppeal>> =
+        db.collection("moderationAppeals")
+            .whereEqualTo("userId", uid)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(ModerationAppeal::class.java, est)
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+            .logFirestoreErrors(OperationType.LIST, "moderationAppeals", uid)
+
+    fun observeAllModerationAppealsForAdmin(uid: String): Flow<List<ModerationAppeal>> =
+        db.collection("moderationAppeals")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(ModerationAppeal::class.java, est)
+                    .sortedWith(
+                        compareBy<ModerationAppeal> { if (it.status == "PENDING") 0 else 1 }
+                            .thenByDescending { it.createdAt ?: Timestamp(0, 0) }
+                    )
+            }
+            .logFirestoreErrors(OperationType.LIST, "moderationAppeals", uid)
+
+    suspend fun submitModerationAppeal(
+        user: UserProfile,
+        message: String
+    ): Result<Unit> = runCatchingMutation(OperationType.CREATE, "moderationAppeals") {
+        val uid = requireUserId()
+        val cleanMessage = message.trim().take(1000)
+        if (cleanMessage.length < 10) {
+            throw IllegalArgumentException("Explique sua contestação com pelo menos 10 caracteres.")
+        }
+        val actionType = if (user.banned) "BAN" else "SUSPENSION"
+        val originalReason = if (user.banned) user.banReason else user.suspendReason
+        val payload = mutableMapOf<String, Any>(
+            "userId" to uid,
+            "userName" to user.displayName.trim().take(60).ifBlank { "Usuário Zuppy" },
+            "userHandle" to user.handle.trim().take(30).ifBlank { "usuario" },
+            "actionType" to actionType,
+            "originalReason" to originalReason.trim().take(300),
+            "appealMessage" to cleanMessage,
+            "status" to "PENDING",
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (user.avatarKey.isNotBlank()) {
+            payload["userAvatarKey"] = user.avatarKey.trim().take(500)
+        }
+        db.collection("moderationAppeals").document().set(payload).await()
+    }
+
+    suspend fun adminReviewModerationAppeal(
+        appeal: ModerationAppeal,
+        approve: Boolean,
+        responseNote: String
+    ): Result<Unit> = runCatchingMutation(OperationType.UPDATE, "moderationAppeals/${appeal.id}") {
+        val actorUid = requireUserId()
+        val cleanResponse = responseNote.trim().take(500)
+        if (cleanResponse.length < 5) {
+            throw IllegalArgumentException("Escreva uma resposta com pelo menos 5 caracteres.")
+        }
+        val actorName = auth.currentUser?.displayName?.trim()?.take(80)?.ifBlank { "Admin Zuppy" } ?: "Admin Zuppy"
+        val newStatus = if (approve) "APPROVED" else "REJECTED"
+        db.collection("moderationAppeals").document(appeal.id).update(
+            mapOf(
+                "status" to newStatus,
+                "adminResponse" to cleanResponse,
+                "reviewedByUid" to actorUid,
+                "reviewedByName" to actorName,
+                "reviewedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+
+        if (approve && appeal.userId.isNotBlank() && appeal.userId != actorUid) {
+            db.collection("users").document(appeal.userId).update(
+                mapOf<String, Any?>(
+                    "suspended" to false,
+                    "suspendReason" to "",
+                    "banned" to false,
+                    "banReason" to "",
+                    "bannedAt" to null,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+
+        logAdminAction(
+            if (approve) "APPROVE_APPEAL" else "REJECT_APPEAL",
+            "APPEAL",
+            appeal.id,
+            "${if (approve) "Apelação aprovada e conta reativada" else "Apelação recusada"} (@${appeal.userHandle}) — $cleanResponse".take(300)
+        )
+
+        if (appeal.userId.isNotBlank()) {
+            sendNotification(
+                recipientId = appeal.userId,
+                actor = UserProfile(uid = actorUid, displayName = actorName.take(60), handle = "zuppy_admin"),
+                type = "MODERATION",
+                message = if (approve) {
+                    "Sua apelação foi aprovada! Sua conta foi reativada."
+                } else {
+                    "Sua apelação foi analisada e recusada: $cleanResponse"
+                },
+                targetId = appeal.id
+            )
+        }
+    }
 
     suspend fun adminToggleUserVerified(
         targetUid: String,
@@ -2306,11 +2819,31 @@ class ZuppyRepository(
                 .update(
                     mapOf(
                         "online" to online,
+                        "lastSeenAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
                 .await()
         }
+
+    suspend fun setOnlineStatusSafe(online: Boolean, expectedUid: String) {
+        if (expectedUid.isBlank() || auth.currentUser?.uid != expectedUid) return
+        try {
+            db.collection("users").document(expectedUid)
+                .update(
+                    mapOf(
+                        "online" to online,
+                        "lastSeenAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Presence pings are best-effort and must never disrupt navigation or sign-out.
+        }
+    }
 
     fun observeSavedCollections(uid: String): Flow<List<SavedCollection>> =
         db.collection("users").document(uid).collection("collections")
@@ -2396,7 +2929,7 @@ class ZuppyRepository(
             createReel(
                 author = author,
                 mediaKey = "studio",
-                caption = "Energia do estúdio para começar a semana! #zuppyreels #criatividade",
+                caption = "Energia do estúdio para começar a semana! #zuppyvideos #criatividade",
                 musicTitle = "Aurora Neon",
                 musicArtist = "Zuppy Beats"
             )
@@ -2451,15 +2984,23 @@ class ZuppyRepository(
         user: UserProfile,
         subject: String,
         category: String,
-        firstMessage: String
+        firstMessage: String,
+        attachmentDataUrl: String = ""
     ): Result<SupportTicket> = try {
         val uid = requireUserId()
         val cleanSubject = subject.trim().take(100)
         val cleanMessage = firstMessage.trim().take(1000)
-        val validCategory = if (category in setOf("PROBLEMA", "CONTA", "ERRO", "DENUNCIA", "OUTRO")) category else "PROBLEMA"
+        val allowedCategories = setOf(
+            "PROBLEMA", "CONTA", "ERRO", "SEGURANCA",
+            "DENUNCIA", "PAGAMENTOS", "SUGESTAO", "OUTRO"
+        )
+        val validCategory = if (category in allowedCategories) category else "PROBLEMA"
         val cleanName = user.displayName.trim().take(60).ifBlank { "Usuário Zuppy" }
         val cleanHandle = user.handle.trim().take(30).ifBlank { "usuario" }
         val preview = cleanMessage.take(500)
+        val safeAttachment = attachmentDataUrl.takeIf {
+            it.isNotBlank() && it.length <= 220_000 && it.startsWith("data:image/")
+        }.orEmpty()
 
         val ticketRef = db.collection("supportTickets").document()
         val ticketPayload = mutableMapOf<String, Any>(
@@ -2482,7 +3023,7 @@ class ZuppyRepository(
         // Write ticket first so rules get() on the message subcollection sees the created ticket doc.
         ticketRef.set(ticketPayload).await()
 
-        val msgPayload = mapOf(
+        val msgPayload = mutableMapOf<String, Any>(
             "ticketOwnerUid" to uid,
             "senderId" to uid,
             "senderName" to cleanName,
@@ -2490,6 +3031,9 @@ class ZuppyRepository(
             "text" to cleanMessage,
             "createdAt" to FieldValue.serverTimestamp()
         )
+        if (safeAttachment.isNotBlank()) {
+            msgPayload["attachmentDataUrl"] = safeAttachment
+        }
         ticketRef.collection("messages").document().set(msgPayload).await()
 
         Result.success(
@@ -2521,10 +3065,16 @@ class ZuppyRepository(
         ticket: SupportTicket,
         sender: UserProfile,
         text: String,
-        asAdmin: Boolean
+        asAdmin: Boolean,
+        attachmentDataUrl: String = ""
     ): Result<Unit> = runCatchingMutation(OperationType.CREATE, "supportTickets/${ticket.id}/messages") {
         val uid = requireUserId()
-        val cleanText = text.trim().take(1000)
+        val safeAttachment = attachmentDataUrl.takeIf {
+            it.isNotBlank() && it.length <= 220_000 && it.startsWith("data:image/")
+        }.orEmpty()
+        val cleanText = text.trim().take(1000).ifBlank {
+            if (safeAttachment.isNotBlank()) "Captura de tela anexada" else ""
+        }
         if (cleanText.isBlank()) return@runCatchingMutation
         val senderName = if (asAdmin) {
             (auth.currentUser?.displayName ?: sender.displayName).trim().take(60).ifBlank { "Suporte Zuppy" }
@@ -2534,18 +3084,20 @@ class ZuppyRepository(
         val senderRole = if (asAdmin) "ADMIN" else "USER"
         val ownerUid = ticket.userId.ifBlank { uid }
 
+        val msgPayload = mutableMapOf<String, Any>(
+            "ticketOwnerUid" to ownerUid,
+            "senderId" to uid,
+            "senderName" to senderName,
+            "senderRole" to senderRole,
+            "text" to cleanText,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        if (safeAttachment.isNotBlank()) {
+            msgPayload["attachmentDataUrl"] = safeAttachment
+        }
         db.collection("supportTickets").document(ticket.id)
             .collection("messages").document()
-            .set(
-                mapOf(
-                    "ticketOwnerUid" to ownerUid,
-                    "senderId" to uid,
-                    "senderName" to senderName,
-                    "senderRole" to senderRole,
-                    "text" to cleanText,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            .set(msgPayload).await()
 
         val preview = cleanText.take(500)
         if (asAdmin) {
@@ -2616,7 +3168,7 @@ class ZuppyRepository(
     ): Result<Unit> = runCatchingMutation(OperationType.UPDATE, "supportTickets/${ticket.id}") {
         val uid = requireUserId()
         if (asAdmin) {
-            val safeStatus = if (newStatus in setOf("OPEN", "IN_PROGRESS", "RESOLVED")) newStatus else "OPEN"
+            val safeStatus = if (newStatus in setOf("OPEN", "IN_PROGRESS", "WAITING_USER", "RESOLVED")) newStatus else "OPEN"
             db.collection("supportTickets").document(ticket.id).update(
                 mapOf(
                     "status" to safeStatus,
@@ -2643,6 +3195,23 @@ class ZuppyRepository(
                 )
             ).await()
         }
+    }
+
+    suspend fun rateSupportTicket(
+        ticket: SupportTicket,
+        rating: Int,
+        feedback: String
+    ): Result<Unit> = runCatchingMutation(OperationType.UPDATE, "supportTickets/${ticket.id}") {
+        requireUserId()
+        val safeRating = rating.coerceIn(0, 5)
+        val safeFeedback = if (feedback in setOf("HELPFUL", "NEEDS_HELP")) feedback else "HELPFUL"
+        db.collection("supportTickets").document(ticket.id).update(
+            mapOf(
+                "userRating" to safeRating,
+                "resolutionFeedback" to safeFeedback,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
     }
 
     private suspend fun runCatchingMutation(

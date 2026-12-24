@@ -24,17 +24,24 @@ data class UserProfile(
     val displayName: String = "",
     val handle: String = "",
     val bio: String = "",
+    val bioLink: String = "",
     val avatarKey: String = "mascot",
     val coverKey: String = "cover",
     val privateAccount: Boolean = false,
     val verified: Boolean = false,
     val badgeType: String = "NONE",
-    val online: Boolean = true,
+    val online: Boolean = false,
+    val lastSeenAt: Timestamp? = null,
     val suspended: Boolean = false,
+    val suspendedUntil: Timestamp? = null,
     val banned: Boolean = false,
     val banReason: String = "",
     val suspendReason: String = "",
     val bannedAt: Timestamp? = null,
+    val warningsCount: Long = 0L,
+    val lastWarningReason: String = "",
+    val lastWarningAt: Timestamp? = null,
+    val profileCompleted: Boolean = true,
     val followersCount: Long = 0L,
     val followingCount: Long = 0L,
     val postsCount: Long = 0L,
@@ -42,6 +49,56 @@ data class UserProfile(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun activeBadgeType(): VerificationBadgeType? = resolveUserBadgeType(verified, badgeType)
+    fun canPromotePosts(): Boolean = activeBadgeType() != null
+}
+
+private val RESERVED_USER_HANDLES = setOf(
+    "admin", "administrador", "zuppy", "suporte", "support", "oficial", "official",
+    "equipe", "moderacao", "sistema", "system", "help", "ajuda", "root"
+)
+
+fun normalizeUsernameHandle(raw: String): String =
+    raw.trim()
+        .removePrefix("@")
+        .lowercase(Locale.ROOT)
+        .replace(Regex("[^a-z0-9._]"), "")
+        .take(24)
+
+fun validateUsernameHandle(raw: String): String? {
+    val clean = raw.trim().removePrefix("@").lowercase(Locale.ROOT)
+    return when {
+        clean.isEmpty() -> "Escolha um nome de usuário."
+        clean.length < 3 -> "Use pelo menos 3 caracteres."
+        clean.length > 24 -> "Use no máximo 24 caracteres."
+        !Regex("^[a-z0-9._]+$").matches(clean) -> "Use apenas letras minúsculas, números, ponto (.) ou underline (_)."
+        clean.startsWith(".") || clean.endsWith(".") -> "O nome de usuário não pode começar nem terminar com ponto."
+        clean.contains("..") -> "Evite dois pontos seguidos (..)."
+        clean in RESERVED_USER_HANDLES -> "Este nome de usuário é reservado. Escolha outro."
+        else -> null
+    }
+}
+
+fun validateDisplayName(raw: String): String? {
+    val clean = raw.trim()
+    return when {
+        clean.isEmpty() -> "Digite seu nome."
+        clean.length < 2 -> "Use pelo menos 2 caracteres no nome."
+        clean.length > 60 -> "Use no máximo 60 caracteres no nome."
+        else -> null
+    }
+}
+
+const val ONLINE_STALE_MS: Long = 3L * 60L * 1000L
+
+/**
+ * Returns true only when the user explicitly has online=true, is not banned/suspended,
+ * AND sent a presence heartbeat within the last 3 minutes via lastSeenAt.
+ * Accounts missing lastSeenAt (e.g. stale legacy sessions) always evaluate as offline.
+ */
+fun UserProfile.isCurrentlyOnline(nowMs: Long = System.currentTimeMillis()): Boolean {
+    if (!online || banned || suspended) return false
+    val seenMs = lastSeenAt?.toDate()?.time ?: return false
+    return (nowMs - seenMs) <= ONLINE_STALE_MS
 }
 
 @Keep
@@ -81,8 +138,13 @@ data class Post(
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val sharesCount: Long = 0L,
+    val promoViewsCount: Long = 0L,
+    val promoClicksCount: Long = 0L,
     val hidden: Boolean = false,
     val pinned: Boolean = false,
+    val promoted: Boolean = false,
+    val promotedLabel: String = "",
+    val promotedUntil: Timestamp? = null,
     val pollQuestion: String = "",
     val pollOptions: List<String> = emptyList(),
     val moderationReason: String = "",
@@ -90,6 +152,16 @@ data class Post(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun hasPoll(): Boolean = pollQuestion.isNotBlank() && pollOptions.size >= 2
+    fun isActivelyPromoted(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!promoted) return false
+        val untilMs = promotedUntil?.toDate()?.time ?: return true
+        return untilMs > nowMs
+    }
+    fun totalEngagements(): Long = (likesCount + commentsCount + sharesCount + promoClicksCount).coerceAtLeast(0L)
+    fun engagementRatePercent(): Double {
+        if (promoViewsCount <= 0L) return 0.0
+        return (totalEngagements().toDouble() / promoViewsCount.toDouble()) * 100.0
+    }
 }
 
 @Keep
@@ -124,8 +196,24 @@ data class Comment(
     val authorHandle: String = "",
     val authorAvatarKey: String = "mascot",
     val text: String = "",
+    val likeUsers: Map<String, Boolean> = emptyMap(),
+    val reactionUsers: Map<String, String> = emptyMap(),
     @ServerTimestamp val createdAt: Timestamp? = null
-)
+) {
+    val likesCount: Int get() = likeUsers.count { it.value }
+    fun isLikedBy(uid: String): Boolean = uid.isNotBlank() && likeUsers[uid] == true
+    fun reactionBy(uid: String): String = if (uid.isBlank()) "" else reactionUsers[uid].orEmpty()
+    fun reactionCounts(): List<Pair<String, Int>> =
+        reactionUsers.values
+            .filter { it in COMMENT_REACTION_EMOJIS }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key to it.value }
+}
+
+val COMMENT_REACTION_EMOJIS: List<String> = listOf("❤️", "😂", "👏", "🔥", "😮", "😢")
 
 @Keep
 @IgnoreExtraProperties
@@ -212,6 +300,9 @@ data class ChatMessage(
     val replyToMessageId: String = "",
     val replyToText: String = "",
     val replyToSenderId: String = "",
+    val sharedPostId: String = "",
+    val sharedPostAuthor: String = "",
+    val sharedPostCaption: String = "",
     val deleted: Boolean = false,
     val hiddenByAdmin: Boolean = false,
     val moderationReason: String = "",
@@ -584,6 +675,8 @@ data class SupportTicket(
     val unreadByUser: Boolean = false,
     val assignedAdminUid: String = "",
     val assignedAdminName: String = "",
+    val userRating: Long = 0L,
+    val resolutionFeedback: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -597,22 +690,122 @@ data class SupportMessage(
     val senderName: String = "",
     val senderRole: String = "USER",
     val text: String = "",
+    val attachmentDataUrl: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
 )
+
+fun supportProtocolCode(ticketId: String): String {
+    val clean = ticketId.filter { it.isLetterOrDigit() }.uppercase(Locale.ROOT)
+    return if (clean.isBlank()) "#ZUP-000000" else "#ZUP-${clean.takeLast(6).padStart(6, '0')}"
+}
+
+fun sanitizeSupportMessageForUser(text: String): String {
+    val lines = text.lines()
+        .mapNotNull { raw ->
+            val trimmed = raw.trim()
+            when {
+                trimmed.startsWith("ID da conversa:", ignoreCase = true) -> null
+                trimmed.startsWith("ID do chamado:", ignoreCase = true) -> null
+                trimmed.startsWith("ID do usuário:", ignoreCase = true) -> null
+                trimmed.startsWith("UID:", ignoreCase = true) -> null
+                else -> raw.replace(Regex("\\s*·\\s*ID:\\s*[^\\]]+"), "")
+                    .replace(Regex("\\[Referente à conversa com (@[^\\s\\]]+)[^\\]]*\\]"), "Conversa relacionada: $1")
+            }
+        }
+    return lines.joinToString("\n").trim()
+}
 
 fun supportCategoryLabel(category: String): String = when (category) {
     "PROBLEMA" -> "Problema"
     "CONTA" -> "Conta e acesso"
-    "ERRO" -> "Erro no app"
+    "ERRO" -> "Erro no aplicativo"
+    "SEGURANCA" -> "Segurança"
     "DENUNCIA" -> "Denúncia"
+    "PAGAMENTOS" -> "Pagamentos"
+    "SUGESTAO" -> "Sugestão"
     "OUTRO" -> "Outro"
     else -> category
 }
 
 fun supportStatusLabel(status: String): String = when (status) {
-    "OPEN" -> "Pendente"
-    "IN_PROGRESS" -> "Em atendimento"
+    "OPEN" -> "Aberto"
+    "IN_PROGRESS" -> "Em análise"
+    "WAITING_USER" -> "Aguardando resposta"
     "RESOLVED" -> "Resolvido"
+    "CLOSED" -> "Encerrado"
     else -> status
 }
+
+fun formatMessageClockTime(timestamp: Timestamp?): String {
+    val date = timestamp?.toDate() ?: return "--:--"
+    return SimpleDateFormat("HH:mm", Locale.forLanguageTag("pt-BR")).format(date)
+}
+
+fun formatChatDateSeparator(timestamp: Timestamp?, nowMs: Long = System.currentTimeMillis()): String {
+    val date = timestamp?.toDate() ?: return "Hoje"
+    val locale = Locale.forLanguageTag("pt-BR")
+    val dayFmt = SimpleDateFormat("yyyyMMdd", locale)
+    val msgDay = dayFmt.format(date)
+    val today = dayFmt.format(Date(nowMs))
+    val yesterday = dayFmt.format(Date(nowMs - 86_400_000L))
+    return when (msgDay) {
+        today -> "Hoje"
+        yesterday -> "Ontem"
+        else -> SimpleDateFormat("dd/MM/yyyy", locale).format(date)
+    }
+}
+
+fun formatLastSeenLabel(lastSeenAt: Timestamp?, nowMs: Long = System.currentTimeMillis()): String {
+    val seenDate = lastSeenAt?.toDate() ?: return ""
+    val diffMs = (nowMs - seenDate.time).coerceAtLeast(0L)
+    val locale = Locale.forLanguageTag("pt-BR")
+    return when {
+        diffMs < 60_000L -> "Visto por último agora"
+        diffMs < 3_600_000L -> "Visto por último há ${(diffMs / 60_000L).coerceAtLeast(1)} min"
+        else -> {
+            val dayFmt = SimpleDateFormat("yyyyMMdd", locale)
+            val hm = SimpleDateFormat("HH:mm", locale).format(seenDate)
+            when (dayFmt.format(seenDate)) {
+                dayFmt.format(Date(nowMs)) -> "Visto por último hoje às $hm"
+                dayFmt.format(Date(nowMs - 86_400_000L)) -> "Visto por último ontem às $hm"
+                else -> "Visto em ${SimpleDateFormat("dd/MM", locale).format(seenDate)} às $hm"
+            }
+        }
+    }
+}
+
+// --- Moderation Appeals (Suspension / Ban Contestation) ---
+
+@Keep
+@IgnoreExtraProperties
+data class ModerationAppeal(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userHandle: String = "",
+    val userAvatarKey: String = "",
+    val actionType: String = "SUSPENSION", // SUSPENSION | BAN
+    val originalReason: String = "",
+    val appealMessage: String = "",
+    val status: String = "PENDING", // PENDING | APPROVED | REJECTED
+    val adminResponse: String = "",
+    val reviewedByUid: String = "",
+    val reviewedByName: String = "",
+    val reviewedAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+fun appealStatusLabel(status: String): String = when (status) {
+    "PENDING" -> "Em análise"
+    "APPROVED" -> "Aprovada"
+    "REJECTED" -> "Recusada"
+    else -> status
+}
+
+fun appealActionTypeLabel(actionType: String): String = when (actionType) {
+    "BAN" -> "Banimento"
+    else -> "Suspensão"
+}
+
 

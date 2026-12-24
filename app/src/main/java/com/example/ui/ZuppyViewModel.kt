@@ -25,6 +25,7 @@ import com.example.data.LegalDocumentVersion
 import com.example.data.LegalPolicyRules
 import com.example.data.LegalRepository
 import com.example.data.LocalConsentDraftStore
+import com.example.data.ModerationAppeal
 import com.example.data.OfficialAnnouncement
 import com.example.data.PlatformSettings
 import com.example.data.PollVote
@@ -62,6 +63,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -79,6 +81,11 @@ class ZuppyViewModel(
 ) : ViewModel() {
 
     val currentUserId: String = currentUser.uid
+
+    private val _sessionActive = MutableStateFlow(true)
+    fun setSessionActive(active: Boolean) {
+        _sessionActive.value = active
+    }
 
     private val initialPrincipalVerified =
         repository.isPrincipalAdminEmail(currentUser.email) && currentUser.isEmailVerified
@@ -143,6 +150,7 @@ class ZuppyViewModel(
     val pendingSupportTicketId: StateFlow<String?> = _pendingSupportTicketId.asStateFlow()
 
     private val _selectedProfileUid = MutableStateFlow<String?>(null)
+    private val trackedPromoViews = mutableSetOf<String>()
     val selectedProfileUid: StateFlow<String?> = _selectedProfileUid.asStateFlow()
 
     val usersState: StateFlow<UiState<List<UserProfile>>> =
@@ -273,6 +281,21 @@ class ZuppyViewModel(
                 else repository.observeAuditLogsForAdmin(currentUserId)
             }.toUiState("adminAuditLogs")
 
+    val myModerationAppealsState: StateFlow<UiState<List<ModerationAppeal>>> =
+        repository.observeMyModerationAppeals(currentUserId).toUiState("myModerationAppeals")
+
+    val adminModerationAppealsState: StateFlow<UiState<List<ModerationAppeal>>> =
+        _currentAdminRole
+            .map { it?.isPrincipal == true || it?.hasPermission(AdminPermission.MANAGE_USERS) == true }
+            .distinctUntilChanged()
+            .flatMapLatest { allowed ->
+                if (!allowed) flowOf(emptyList())
+                else repository.observeAllModerationAppealsForAdmin(currentUserId)
+            }.toUiState("adminModerationAppeals")
+
+    val isPrincipalAdminAccount: Boolean
+        get() = repository.isPrincipalAdminEmail(currentUser.email) && currentUser.isEmailVerified
+
     val userSettingsState: StateFlow<UiState<UserSettings>> =
         repository.observeUserSettings(currentUserId).toUiState("userSettings")
 
@@ -299,34 +322,44 @@ class ZuppyViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
     val userAcceptancesState: StateFlow<UiState<List<LegalAcceptance>>> =
-        (legalRepository?.observeUserAcceptances(currentUserId) ?: flowOf(emptyList()))
+        _sessionActive
+            .flatMapLatest { active ->
+                if (!active || legalRepository == null) flowOf(emptyList())
+                else legalRepository.observeUserAcceptances(currentUserId)
+            }
             .toUiState("userAcceptances")
 
     val adminAcceptancesState: StateFlow<List<LegalAcceptance>> =
-        _currentAdminRole
-            .map { it?.isPrincipal == true || it?.hasPermission(AdminPermission.VIEW_AUDIT_LOGS) == true }
+        combine(_sessionActive, _currentAdminRole) { active, role ->
+            active && (role?.isPrincipal == true || role?.hasPermission(AdminPermission.VIEW_AUDIT_LOGS) == true)
+        }
             .distinctUntilChanged()
             .flatMapLatest { allowed ->
                 if (!allowed || legalRepository == null) flowOf(emptyList())
-                else legalRepository.observeAllAcceptancesForAdmin()
+                else legalRepository.observeAllAcceptancesForAdmin(expectedUid = currentUserId)
             }
             .flowOn(Dispatchers.Default)
             .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
     val userDataRequestsState: StateFlow<List<DataRequest>> =
-        (legalRepository?.observeUserDataRequests(currentUserId) ?: flowOf(emptyList()))
+        _sessionActive
+            .flatMapLatest { active ->
+                if (!active || legalRepository == null) flowOf(emptyList())
+                else legalRepository.observeUserDataRequests(currentUserId)
+            }
             .flowOn(Dispatchers.Default)
             .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
     val adminDataRequestsState: StateFlow<List<DataRequest>> =
-        _currentAdminRole
-            .map { it?.isPrincipal == true || it?.hasPermission(AdminPermission.MANAGE_USERS) == true }
+        combine(_sessionActive, _currentAdminRole) { active, role ->
+            active && (role?.isPrincipal == true || role?.hasPermission(AdminPermission.MANAGE_USERS) == true)
+        }
             .distinctUntilChanged()
             .flatMapLatest { allowed ->
                 if (!allowed || legalRepository == null) flowOf(emptyList())
-                else legalRepository.observeAllDataRequestsForAdmin()
+                else legalRepository.observeAllDataRequestsForAdmin(expectedUid = currentUserId)
             }
             .flowOn(Dispatchers.Default)
             .catch { emit(emptyList()) }
@@ -554,12 +587,30 @@ class ZuppyViewModel(
         bio: String,
         avatarKey: String,
         coverKey: String,
-        privateAccount: Boolean
+        privateAccount: Boolean,
+        bioLink: String = ""
     ) {
         viewModelScope.launch {
-            repository.updateProfile(displayName, handle, bio, avatarKey, coverKey, privateAccount)
+            repository.updateProfile(displayName, handle, bio, avatarKey, coverKey, privateAccount, bioLink)
                 .onSuccess { emitMessage("Perfil atualizado!") }
-                .onFailure { emitMessage("Não foi possível atualizar o perfil.") }
+                .onFailure { emitMessage(it.message ?: "Não foi possível atualizar o perfil.") }
+        }
+    }
+
+    fun recordPromoView(post: Post) {
+        if (!post.isActivelyPromoted()) return
+        if (post.authorId == currentUserId) return
+        if (!trackedPromoViews.add(post.id)) return
+        viewModelScope.launch {
+            repository.incrementPromoViews(post.id)
+        }
+    }
+
+    fun recordPromoClick(post: Post) {
+        if (!post.isActivelyPromoted()) return
+        if (post.authorId == currentUserId) return
+        viewModelScope.launch {
+            repository.incrementPromoClicks(post.id)
         }
     }
 
@@ -634,6 +685,23 @@ class ZuppyViewModel(
             repository.togglePostPinned(post.id, next)
                 .onSuccess { emitMessage(if (next) "Publicação fixada no topo do seu perfil!" else "Publicação desafixada.") }
                 .onFailure { emitMessage("Erro ao atualizar destaque da publicação.") }
+        }
+    }
+
+    fun setPostPromoted(post: Post, promoted: Boolean, label: String = "Destaque", durationHours: Int = 24) {
+        if (promoted && !currentProfile.canPromotePosts()) {
+            emitMessage("Apenas contas verificadas (selo azul ou amarelo) podem promover publicações.")
+            return
+        }
+        viewModelScope.launch {
+            repository.setPostPromoted(post.id, promoted, label, durationHours)
+                .onSuccess {
+                    emitMessage(
+                        if (promoted) "Publicação promovida com sucesso!"
+                        else "Promoção encerrada."
+                    )
+                }
+                .onFailure { emitMessage("Não foi possível atualizar a promoção.") }
         }
     }
 
@@ -713,6 +781,28 @@ class ZuppyViewModel(
         viewModelScope.launch {
             repository.addPostComment(post, currentProfile, text)
                 .onFailure { emitMessage("Erro ao enviar comentário.") }
+        }
+    }
+
+    fun toggleCommentLike(postId: String, comment: com.example.data.Comment) {
+        viewModelScope.launch {
+            repository.toggleCommentLike(postId, comment)
+                .onFailure { emitMessage("Erro ao curtir comentário.") }
+        }
+    }
+
+    fun toggleCommentReaction(postId: String, comment: com.example.data.Comment, emoji: String) {
+        viewModelScope.launch {
+            repository.toggleCommentReaction(postId, comment, emoji)
+                .onFailure { emitMessage("Erro ao reagir ao comentário.") }
+        }
+    }
+
+    fun sharePostToUser(post: Post, target: UserProfile, note: String = "") {
+        viewModelScope.launch {
+            repository.sharePostToUser(post, currentProfile, target, note)
+                .onSuccess { emitMessage("Post enviado para @${target.handle}!") }
+                .onFailure { emitMessage("Erro ao compartilhar nas mensagens.") }
         }
     }
 
@@ -814,8 +904,16 @@ class ZuppyViewModel(
     fun createReel(mediaKey: String, caption: String, musicTitle: String, musicArtist: String) {
         viewModelScope.launch {
             repository.createReel(currentProfile, mediaKey, caption, musicTitle, musicArtist)
-                .onSuccess { emitMessage("Zuppy Reel publicado! 🎬") }
+                .onSuccess { emitMessage("Zuppy Reel publicado!") }
                 .onFailure { emitMessage("Erro ao publicar Reel.") }
+        }
+    }
+
+    fun deleteReel(reel: Reel) {
+        viewModelScope.launch {
+            repository.deleteReel(reel.id)
+                .onSuccess { emitMessage("Reel excluído.") }
+                .onFailure { emitMessage("Erro ao excluir Reel.") }
         }
     }
 
@@ -995,27 +1093,96 @@ class ZuppyViewModel(
         }
     }
 
-    fun adminToggleSuspendUser(user: UserProfile, reason: String = "", onDone: () -> Unit = {}) {
+    fun adminToggleSuspendUser(
+        user: UserProfile,
+        reason: String = "",
+        durationHours: Long? = null,
+        onResult: (Result<Unit>) -> Unit = {},
+        onDone: () -> Unit = {}
+    ) {
         viewModelScope.launch {
             val targetUid = user.uid.ifBlank { user.id }
-            repository.adminToggleUserSuspended(targetUid, !user.suspended, reason)
+            val shouldSuspend = !(user.suspended || user.banned)
+            val result = repository.adminToggleUserSuspended(targetUid, shouldSuspend, reason, durationHours)
+            result
                 .onSuccess {
-                    emitMessage(if (user.suspended) "Conta reativada!" else "Conta suspensa.")
+                    emitMessage(if (shouldSuspend) "Conta @${user.handle} suspensa com aviso enviado." else "Conta @${user.handle} reativada!")
                     onDone()
                 }
                 .onFailure { emitMessage(it.message ?: "Erro ao atualizar conta.") }
+            onResult(result)
         }
     }
 
-    fun adminBanUser(user: UserProfile, ban: Boolean, reason: String, onDone: () -> Unit = {}) {
+    fun adminWarnUser(
+        user: UserProfile,
+        reason: String,
+        onResult: (Result<Unit>) -> Unit = {},
+        onDone: () -> Unit = {}
+    ) {
         viewModelScope.launch {
             val targetUid = user.uid.ifBlank { user.id }
-            repository.adminBanUser(targetUid, ban, reason)
+            val result = repository.adminWarnUser(targetUid, reason)
+            result
                 .onSuccess {
-                    emitMessage(if (ban) "Conta banida com justificativa registrada." else "Banimento revogado!")
+                    emitMessage("Advertência enviada para @${user.handle}.")
+                    onDone()
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao enviar advertência.") }
+            onResult(result)
+        }
+    }
+
+    fun adminBanUser(
+        user: UserProfile,
+        ban: Boolean,
+        reason: String,
+        onResult: (Result<Unit>) -> Unit = {},
+        onDone: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val targetUid = user.uid.ifBlank { user.id }
+            val result = repository.adminBanUser(targetUid, ban, reason)
+            result
+                .onSuccess {
+                    emitMessage(if (ban) "Conta @${user.handle} banida com justificativa registrada." else "Banimento de @${user.handle} revogado!")
                     onDone()
                 }
                 .onFailure { emitMessage(it.message ?: "Erro ao banir/desbanir conta.") }
+            onResult(result)
+        }
+    }
+
+    fun submitModerationAppeal(
+        user: UserProfile,
+        message: String,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.submitModerationAppeal(user, message)
+            result
+                .onSuccess { emitMessage("Apelação enviada! Nossa equipe irá analisar em breve.") }
+                .onFailure { emitMessage(it.message ?: "Não foi possível enviar sua apelação.") }
+            onResult(result)
+        }
+    }
+
+    fun adminReviewModerationAppeal(
+        appeal: ModerationAppeal,
+        approve: Boolean,
+        responseNote: String,
+        onResult: (Result<Unit>) -> Unit = {},
+        onDone: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.adminReviewModerationAppeal(appeal, approve, responseNote)
+            result
+                .onSuccess {
+                    emitMessage(if (approve) "Apelação aprovada e conta reativada!" else "Apelação recusada com resposta enviada.")
+                    onDone()
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao analisar apelação.") }
+            onResult(result)
         }
     }
 
@@ -1335,6 +1502,20 @@ class ZuppyViewModel(
         }
     }
 
+    fun updatePresence(online: Boolean) {
+        if (!_sessionActive.value) return
+        val effectiveOnline = if (online) currentSettings.showOnlineStatus else false
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.setOnlineStatusSafe(effectiveOnline, currentUserId)
+        }
+    }
+
+    suspend fun markOfflineNow() {
+        withTimeoutOrNull(1_500L) {
+            repository.setOnlineStatusSafe(online = false, expectedUid = currentUserId)
+        }
+    }
+
     fun toggleFavoriteUser(targetUid: String) {
         val currentlyFav = targetUid in currentSettings.favoriteUserIds
         updateSettings(if (currentlyFav) "Removido dos favoritos." else "Adicionado aos favoritos!") { s ->
@@ -1594,6 +1775,7 @@ class ZuppyViewModel(
         subject: String,
         category: String,
         firstMessage: String,
+        attachmentDataUrl: String = "",
         onCreated: (SupportTicket) -> Unit = {}
     ) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -1601,10 +1783,11 @@ class ZuppyViewModel(
                 user = currentProfile,
                 subject = subject,
                 category = category,
-                firstMessage = firstMessage
+                firstMessage = firstMessage,
+                attachmentDataUrl = attachmentDataUrl
             ).onSuccess { ticket ->
                 _activeSupportSession.value = ticket to false
-                emitMessage("Atendimento iniciado! Nossa equipe responderá em breve.")
+                emitMessage("Atendimento iniciado! Acompanhe as respostas por aqui.")
                 onCreated(ticket)
             }.onFailure { err ->
                 emitMessage(err.message ?: "Erro ao abrir atendimento.")
@@ -1612,14 +1795,20 @@ class ZuppyViewModel(
         }
     }
 
-    fun sendSupportMessage(ticket: SupportTicket, text: String, asAdmin: Boolean) {
-        if (text.isBlank()) return
+    fun sendSupportMessage(
+        ticket: SupportTicket,
+        text: String,
+        asAdmin: Boolean,
+        attachmentDataUrl: String = ""
+    ) {
+        if (text.isBlank() && attachmentDataUrl.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
             repository.sendSupportMessage(
                 ticket = ticket,
                 sender = currentProfile,
                 text = text,
-                asAdmin = asAdmin
+                asAdmin = asAdmin,
+                attachmentDataUrl = attachmentDataUrl
             ).onFailure { err ->
                 emitMessage(err.message ?: "Erro ao enviar mensagem de suporte.")
             }
@@ -1638,6 +1827,50 @@ class ZuppyViewModel(
                 emitMessage("Chamado marcado como ${supportStatusLabel(newStatus)}.")
             }.onFailure { err ->
                 emitMessage(err.message ?: "Erro ao atualizar status do chamado.")
+            }
+        }
+    }
+
+    fun rateSupportTicket(ticket: SupportTicket, rating: Int, feedback: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.rateSupportTicket(
+                ticket = ticket,
+                rating = rating,
+                feedback = feedback
+            ).onSuccess {
+                emitMessage("Obrigado pela sua avaliação!")
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Não foi possível salvar sua avaliação.")
+            }
+        }
+    }
+
+    private val _onboardingCompletedLocally = MutableStateFlow(false)
+    val onboardingCompletedLocally: StateFlow<Boolean> = _onboardingCompletedLocally.asStateFlow()
+
+    suspend fun checkHandleAvailability(rawHandle: String): Boolean? =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            repository.isHandleAvailable(rawHandle, currentUserId).getOrNull()
+        }
+
+    fun completeProfileOnboarding(
+        displayName: String,
+        handle: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.completeProfileOnboarding(
+                user = currentUser,
+                displayName = displayName,
+                rawHandle = handle
+            ).onSuccess {
+                _onboardingCompletedLocally.value = true
+                emitMessage("Perfil criado! Bem-vindo à Zuppy!")
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onSuccess() }
+            }.onFailure { err ->
+                val message = err.message ?: "Não foi possível salvar seu nome de usuário."
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onError(message) }
             }
         }
     }

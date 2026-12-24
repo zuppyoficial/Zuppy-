@@ -11,6 +11,7 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
@@ -20,13 +21,19 @@ class LegalRepository(
 ) {
     private val est = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
 
-    private fun <T> Flow<T>.logSafe(op: OperationType, path: String): Flow<T> =
+    private fun <T> Flow<T>.logSafe(
+        op: OperationType,
+        path: String,
+        expectedUid: String? = null
+    ): Flow<T> =
         catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
                 .firstOrNull()
             if (firestoreError == null && error is CancellationException) throw error
-            handleFirestoreError(firestoreError ?: error, op, path)
+            if (expectedUid == null || auth.currentUser?.uid == expectedUid) {
+                handleFirestoreError(firestoreError ?: error, op, path)
+            }
             throw error
         }
 
@@ -60,43 +67,51 @@ class LegalRepository(
             }
             .logSafe(OperationType.LIST, "legalDocuments/$docId/versions")
 
-    fun observeUserAcceptances(uid: String): Flow<List<LegalAcceptance>> =
-        db.collection("legalAcceptances")
+    fun observeUserAcceptances(uid: String): Flow<List<LegalAcceptance>> {
+        if (uid.isBlank() || auth.currentUser?.uid != uid) {
+            return flowOf(emptyList())
+        }
+        return db.collection("legalAcceptances")
             .whereEqualTo("userId", uid)
             .snapshots()
             .map { snap ->
                 snap.toObjects(LegalAcceptance::class.java, est)
                     .sortedByDescending { it.acceptedAt ?: Timestamp(0, 0) }
             }
-            .logSafe(OperationType.LIST, "legalAcceptances")
+            .logSafe(OperationType.LIST, "legalAcceptances", expectedUid = uid)
+    }
 
-    fun observeAllAcceptancesForAdmin(): Flow<List<LegalAcceptance>> =
+    fun observeAllAcceptancesForAdmin(expectedUid: String? = null): Flow<List<LegalAcceptance>> =
         db.collection("legalAcceptances")
             .snapshots()
             .map { snap ->
                 snap.toObjects(LegalAcceptance::class.java, est)
                     .sortedByDescending { it.acceptedAt ?: Timestamp(0, 0) }
             }
-            .logSafe(OperationType.LIST, "legalAcceptances/admin")
+            .logSafe(OperationType.LIST, "legalAcceptances/admin", expectedUid = expectedUid)
 
-    fun observeUserDataRequests(uid: String): Flow<List<DataRequest>> =
-        db.collection("dataRequests")
+    fun observeUserDataRequests(uid: String): Flow<List<DataRequest>> {
+        if (uid.isBlank() || auth.currentUser?.uid != uid) {
+            return flowOf(emptyList())
+        }
+        return db.collection("dataRequests")
             .whereEqualTo("userId", uid)
             .snapshots()
             .map { snap ->
                 snap.toObjects(DataRequest::class.java, est)
                     .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
             }
-            .logSafe(OperationType.LIST, "dataRequests")
+            .logSafe(OperationType.LIST, "dataRequests", expectedUid = uid)
+    }
 
-    fun observeAllDataRequestsForAdmin(): Flow<List<DataRequest>> =
+    fun observeAllDataRequestsForAdmin(expectedUid: String? = null): Flow<List<DataRequest>> =
         db.collection("dataRequests")
             .snapshots()
             .map { snap ->
                 snap.toObjects(DataRequest::class.java, est)
                     .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
             }
-            .logSafe(OperationType.LIST, "dataRequests/admin")
+            .logSafe(OperationType.LIST, "dataRequests/admin", expectedUid = expectedUid)
 
     /**
      * Records immutable acceptance entries with server timestamp, document version, and user identity.

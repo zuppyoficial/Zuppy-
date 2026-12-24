@@ -26,10 +26,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -37,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,6 +84,7 @@ fun ReelsScreen(
     val users = (usersState as? UiState.Success)?.data.orEmpty()
     val verifiedBadgeMap = remember(users) { buildVerifiedBadgeMap(users) }
     var commentingReel by remember { mutableStateOf<Reel?>(null) }
+    var deletingReel by remember { mutableStateOf<Reel?>(null) }
     var inspectingBadge by remember { mutableStateOf<Pair<VerificationBadgeType, String>?>(null) }
 
     when (val state = reelsState) {
@@ -111,11 +115,11 @@ fun ReelsScreen(
                 ) {
                     EmptyStateCard(
                         icon = Icons.Rounded.PlayCircle,
-                        title = "Zuppy Reels",
+                        title = "Zuppy Vídeos",
                         subtitle = "Crie o primeiro vídeo curto vertical com música e acompanhe visualizações em tempo real."
                     ) {
                         Button(onClick = onOpenCreateReel, shape = RoundedCornerShape(16.dp)) {
-                            Text("Publicar primeiro Reel")
+                            Text("Publicar primeiro vídeo")
                         }
                     }
                 }
@@ -234,6 +238,19 @@ fun ReelsScreen(
                                     modifier = Modifier.size(28.dp)
                                 )
                             }
+                            if (reel.authorId == viewModel.currentUserId) {
+                                IconButton(
+                                    onClick = { deletingReel = reel },
+                                    modifier = Modifier.testTag("delete_reel_${reel.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Excluir meu Reel",
+                                        tint = ZuppyCoral,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
@@ -290,6 +307,9 @@ fun ReelsScreen(
                                     }
                                 }
                                 if (reel.authorId != viewModel.currentUserId && targetProfile != null) {
+                                    val followsMe = follows.any {
+                                        it.followerId == reel.authorId && it.targetId == viewModel.currentUserId
+                                    }
                                     Surface(
                                         shape = RoundedCornerShape(999.dp),
                                         color = if (isFollowing) Color.White.copy(alpha = 0.25f) else ZuppyCoral,
@@ -298,7 +318,11 @@ fun ReelsScreen(
                                         }
                                     ) {
                                         Text(
-                                            text = if (isFollowing) "Seguindo" else "Seguir",
+                                            text = when {
+                                                isFollowing -> "Seguindo"
+                                                followsMe -> "Seguir de volta"
+                                                else -> "Seguir"
+                                            },
                                             color = Color.White,
                                             style = MaterialTheme.typography.labelMedium,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -360,6 +384,30 @@ fun ReelsScreen(
             badgeType = badge,
             ownerName = owner,
             onDismiss = { inspectingBadge = null }
+        )
+    }
+
+    deletingReel?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingReel = null },
+            title = { Text("Excluir Reel?") },
+            text = { Text("Este Reel será removido permanentemente.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteReel(target)
+                        deletingReel = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_reel_button")
+                ) {
+                    Text("Excluir", color = ZuppyCoral)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingReel = null }) {
+                    Text("Cancelar")
+                }
+            }
         )
     }
 }

@@ -13,7 +13,6 @@ import com.example.ui.theme.ZuppyTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        BrandIconStore.init(this)
         enableEdgeToEdge()
         setContent {
             val isDarkTheme by BrandIconStore.isDarkTheme.collectAsStateWithLifecycle()

@@ -26,10 +26,12 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,12 +55,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AdminAnalytics
 import com.example.data.AdminRole
+import com.example.data.ModerationAppeal
 import com.example.data.SafetyReport
 import com.example.data.SupportTicket
 import com.example.data.UserProfile
+import com.example.data.appealActionTypeLabel
+import com.example.data.appealStatusLabel
 import com.example.data.formatFullDateTime
 import com.example.data.formatRelativeTime
 import com.example.data.formatShortDate
+import com.example.data.isCurrentlyOnline
 import com.example.data.roleDisplayName
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
@@ -71,16 +77,19 @@ internal fun LazyListScope.adminUsersManagementTab(
     userEmails: Map<String, String>,
     admins: List<AdminRole>,
     openReportsByUser: Map<String, Int> = emptyMap(),
+    presenceNowMs: Long = System.currentTimeMillis(),
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     selectedFilter: String,
     onSelectFilter: (String) -> Unit,
     canSeals: Boolean,
     canManageRoles: Boolean,
+    currentAdminUid: String = "",
     onViewProfile: (UserProfile) -> Unit,
     onOpenDetail: (UserProfile) -> Unit,
     onManageBadge: (UserProfile) -> Unit,
     onSuspendOrReactivate: (UserProfile) -> Unit,
+    onWarnUser: (UserProfile) -> Unit = {},
     onBanOrUnban: (UserProfile) -> Unit,
     onManageRole: (UserProfile) -> Unit
 ) {
@@ -208,7 +217,7 @@ internal fun LazyListScope.adminUsersManagementTab(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        ZuppyAvatar(user.avatarKey, user.displayName, size = 46.dp, online = user.online && !user.banned && !user.suspended)
+                        ZuppyAvatar(user.avatarKey, user.displayName, size = 46.dp, online = user.isCurrentlyOnline(presenceNowMs))
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -224,6 +233,13 @@ internal fun LazyListScope.adminUsersManagementTab(
                                 )
                                 if (userBadge != null) VerifiedBadge(badgeType = userBadge, size = 15.dp)
                                 ZuppyPillBadge(statusLabel, statusColor.copy(alpha = 0.14f), statusColor)
+                                if (user.warningsCount > 0L) {
+                                    ZuppyPillBadge(
+                                        label = "⚠ ${user.warningsCount} aviso(s)",
+                                        containerColor = AdminStatusWarning.copy(alpha = 0.16f),
+                                        contentColor = AdminStatusWarning
+                                    )
+                                }
                                 if (openReportCount > 0) {
                                     ZuppyPillBadge(
                                         label = "$openReportCount denúncia(s) aberta(s)",
@@ -264,11 +280,21 @@ internal fun LazyListScope.adminUsersManagementTab(
                             style = MaterialTheme.typography.labelSmall,
                             color = AdminStatusDanger
                         )
-                    } else if (user.suspended && user.suspendReason.isNotBlank()) {
+                    } else if (user.suspended) {
+                        val untilSuffix = user.suspendedUntil?.let { " · até ${formatFullDateTime(it)}" }.orEmpty()
+                        if (user.suspendReason.isNotBlank() || untilSuffix.isNotBlank()) {
+                            Text(
+                                text = "Suspensão$untilSuffix" + if (user.suspendReason.isNotBlank()) ": ${user.suspendReason}" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AdminStatusWarning
+                            )
+                        }
+                    }
+                    if (user.lastWarningReason.isNotBlank()) {
                         Text(
-                            text = "Motivo da suspensão: ${user.suspendReason}",
+                            text = "Última advertência: ${user.lastWarningReason}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = AdminStatusWarning
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     FlowRow(
@@ -302,23 +328,54 @@ internal fun LazyListScope.adminUsersManagementTab(
                                 Text("Permissão")
                             }
                         }
-                        OutlinedButton(onClick = { onSuspendOrReactivate(user) }) {
+                        val isSelf = currentAdminUid.isNotBlank() && uid == currentAdminUid
+                        OutlinedButton(
+                            onClick = { onWarnUser(user) },
+                            enabled = !isSelf,
+                            modifier = Modifier.testTag("admin_warn_user_$uid")
+                        ) {
+                            Icon(
+                                Icons.Rounded.Warning,
+                                null,
+                                modifier = Modifier.size(15.dp),
+                                tint = if (isSelf) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                else AdminStatusWarning
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = if (user.suspended || user.banned) "Reativar" else "Suspender",
-                                color = if (user.suspended || user.banned) AdminStatusSuccess else AdminStatusWarning
+                                text = "Advertir",
+                                color = if (isSelf) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                else AdminStatusWarning
                             )
                         }
-                        OutlinedButton(onClick = { onBanOrUnban(user) }) {
+                        OutlinedButton(
+                            onClick = { onSuspendOrReactivate(user) },
+                            enabled = !isSelf,
+                            modifier = Modifier.testTag("admin_suspend_user_$uid")
+                        ) {
+                            Text(
+                                text = if (user.suspended || user.banned) "Reativar" else "Suspender",
+                                color = if (isSelf) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                else if (user.suspended || user.banned) AdminStatusSuccess else AdminStatusWarning
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onBanOrUnban(user) },
+                            enabled = !isSelf,
+                            modifier = Modifier.testTag("admin_ban_user_$uid")
+                        ) {
                             Icon(
                                 Icons.Rounded.Block,
                                 null,
                                 modifier = Modifier.size(15.dp),
-                                tint = if (user.banned) AdminStatusSuccess else AdminStatusDanger
+                                tint = if (isSelf) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                else if (user.banned) AdminStatusSuccess else AdminStatusDanger
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = if (user.banned) "Desbanir" else "Banir",
-                                color = if (user.banned) AdminStatusSuccess else AdminStatusDanger
+                                color = if (isSelf) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                else if (user.banned) AdminStatusSuccess else AdminStatusDanger
                             )
                         }
                     }
@@ -396,7 +453,6 @@ internal fun LazyListScope.adminReportsCenterTab(
                     "MESSAGE" to "Mensagens",
                     "POST" to "Posts",
                     "COMMENT" to "Comentários",
-                    "REEL" to "Reels",
                     "STORY" to "Stories"
                 )
                     .forEach { (key, label) ->
@@ -587,13 +643,16 @@ internal fun AdminReasonActionDialog(
     confirmLabel: String,
     requireReason: Boolean = false,
     destructive: Boolean = false,
+    isLoading: Boolean = false,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
     var reason by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
+    var localError by remember { mutableStateOf<String?>(null) }
+    val displayError = localError ?: errorMessage
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isLoading) onDismiss() },
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -602,31 +661,142 @@ internal fun AdminReasonActionDialog(
                     value = reason,
                     onValueChange = {
                         reason = it.take(300)
-                        error = null
+                        localError = null
                     },
+                    enabled = !isLoading,
                     label = { Text(if (requireReason) "Justificativa obrigatória" else "Justificativa (recomendada)") },
                     minLines = 2,
                     maxLines = 4,
-                    isError = error != null,
-                    supportingText = error?.let { msg -> { Text(msg) } },
-                    modifier = Modifier.fillMaxWidth()
+                    isError = displayError != null,
+                    supportingText = displayError?.let { msg -> { Text(msg, color = AdminStatusDanger) } },
+                    modifier = Modifier.fillMaxWidth().testTag("admin_reason_input")
                 )
             }
         },
         confirmButton = {
             Button(
+                enabled = !isLoading,
                 onClick = {
                     if (requireReason && reason.trim().length < 5) {
-                        error = "Informe pelo menos 5 caracteres."
+                        localError = "Informe pelo menos 5 caracteres."
                         return@Button
                     }
                     onConfirm(reason.trim())
                 },
-                colors = if (destructive) ButtonDefaults.buttonColors(containerColor = AdminStatusDanger) else ButtonDefaults.buttonColors()
-            ) { Text(confirmLabel) }
+                colors = if (destructive) ButtonDefaults.buttonColors(containerColor = AdminStatusDanger) else ButtonDefaults.buttonColors(),
+                modifier = Modifier.testTag("admin_reason_confirm_button")
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Salvando...")
+                } else {
+                    Text(confirmLabel)
+                }
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
+            TextButton(enabled = !isLoading, onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AdminSuspendUserDialog(
+    handle: String,
+    isLoading: Boolean = false,
+    errorMessage: String? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (reason: String, durationHours: Long?) -> Unit
+) {
+    var reason by remember { mutableStateOf("") }
+    var selectedHours by remember { mutableStateOf<Long?>(72L) }
+    var localError by remember { mutableStateOf<String?>(null) }
+    val displayError = localError ?: errorMessage
+    val durations = remember {
+        listOf(
+            24L to "24 horas",
+            72L to "3 dias",
+            168L to "7 dias",
+            720L to "30 dias",
+            null to "Indeterminado"
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isLoading) onDismiss() },
+        title = { Text("Suspender @$handle?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "O usuário verá um aviso com o prazo e motivo escolhidos e poderá enviar uma apelação.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text("Prazo da suspensão", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    durations.forEach { (hours, label) ->
+                        FilterChip(
+                            selected = selectedHours == hours,
+                            enabled = !isLoading,
+                            onClick = { selectedHours = hours },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("suspend_duration_${hours ?: "indet"}")
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = {
+                        reason = it.take(300)
+                        localError = null
+                    },
+                    enabled = !isLoading,
+                    label = { Text("Justificativa obrigatória") },
+                    minLines = 2,
+                    maxLines = 4,
+                    isError = displayError != null,
+                    supportingText = displayError?.let { msg -> { Text(msg, color = AdminStatusDanger) } },
+                    modifier = Modifier.fillMaxWidth().testTag("admin_reason_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isLoading,
+                onClick = {
+                    if (reason.trim().length < 5) {
+                        localError = "Informe pelo menos 5 caracteres."
+                        return@Button
+                    }
+                    onConfirm(reason.trim(), selectedHours)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = AdminStatusDanger),
+                modifier = Modifier.testTag("admin_reason_confirm_button")
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Salvando...")
+                } else {
+                    Text("Suspender")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !isLoading, onClick = onDismiss) { Text("Cancelar") }
         }
     )
 }
@@ -741,4 +911,246 @@ private fun reportTargetTypeLabel(targetType: String): String = when (targetType
     "STORY" -> "Story"
     else -> targetType
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+internal fun LazyListScope.adminAppealsTab(
+    appeals: List<ModerationAppeal>,
+    statusFilter: String,
+    onSelectFilter: (String) -> Unit,
+    onOpenReview: (ModerationAppeal) -> Unit
+) {
+    val pendingCount = appeals.count { it.status == "PENDING" }
+    val filtered = appeals.filter {
+        when (statusFilter) {
+            "PENDING", "APPROVED", "REJECTED" -> it.status == statusFilter
+            else -> true
+        }
+    }
+
+    item {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Apelações de Contas (${filtered.size}/${appeals.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Revise as contestações enviadas por usuários suspensos ou banidos. Ao aprovar, a conta é reativada automaticamente.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(
+                    "PENDING" to "Pendentes ($pendingCount)",
+                    "ALL" to "Todas (${appeals.size})",
+                    "APPROVED" to "Aprovadas",
+                    "REJECTED" to "Recusadas"
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = statusFilter == key,
+                        onClick = { onSelectFilter(key) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+        }
+    }
+
+    if (filtered.isEmpty()) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Nenhuma apelação encontrada para esse filtro.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(18.dp)
+                )
+            }
+        }
+    } else {
+        items(filtered, key = { "appeal_${it.id}" }) { appeal ->
+            val stColor = when (appeal.status) {
+                "APPROVED" -> AdminStatusSuccess
+                "REJECTED" -> AdminStatusDanger
+                else -> AdminStatusWarning
+            }
+            val typeColor = if (appeal.actionType == "BAN") AdminStatusDanger else AdminStatusWarning
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, if (appeal.status == "PENDING") AdminStatusWarning.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            ZuppyAvatar(appeal.userAvatarKey, appeal.userName, size = 38.dp)
+                            Column {
+                                Text(appeal.userName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "@${appeal.userHandle} · ${formatRelativeTime(appeal.createdAt)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            ZuppyPillBadge(appealActionTypeLabel(appeal.actionType), typeColor.copy(alpha = 0.14f), typeColor)
+                            ZuppyPillBadge(appealStatusLabel(appeal.status), stColor.copy(alpha = 0.14f), stColor)
+                        }
+                    }
+                    if (appeal.originalReason.isNotBlank()) {
+                        Text(
+                            text = "Motivo original: ${appeal.originalReason}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = typeColor
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Defesa do usuário:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            Text(appeal.appealMessage, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (appeal.adminResponse.isNotBlank()) {
+                        Text(
+                            text = "Resposta enviada: ${appeal.adminResponse}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = stColor
+                        )
+                    }
+                    if (appeal.status == "PENDING") {
+                        Button(
+                            onClick = { onOpenReview(appeal) },
+                            modifier = Modifier.testTag("admin_review_appeal_${appeal.id}")
+                        ) {
+                            Icon(Icons.Rounded.Gavel, null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Analisar apelação")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AdminAppealReviewDialog(
+    appeal: ModerationAppeal,
+    isLoading: Boolean = false,
+    errorMessage: String? = null,
+    onDismiss: () -> Unit,
+    onDecision: (approve: Boolean, responseNote: String) -> Unit
+) {
+    var responseNote by remember(appeal.id) { mutableStateOf("") }
+    var localError by remember(appeal.id) { mutableStateOf<String?>(null) }
+    val displayError = localError ?: errorMessage
+
+    AlertDialog(
+        onDismissRequest = { if (!isLoading) onDismiss() },
+        title = { Text("Analisar apelação de @${appeal.userHandle}") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "Tipo: ${appealActionTypeLabel(appeal.actionType)}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                if (appeal.originalReason.isNotBlank()) {
+                    Text(
+                        "Motivo original: ${appeal.originalReason}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AdminStatusWarning
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        appeal.appealMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                OutlinedTextField(
+                    value = responseNote,
+                    onValueChange = {
+                        responseNote = it.take(500)
+                        localError = null
+                    },
+                    enabled = !isLoading,
+                    label = { Text("Resposta ao usuário (obrigatória)") },
+                    placeholder = { Text("Explique a decisão da moderação...") },
+                    minLines = 2,
+                    maxLines = 5,
+                    isError = displayError != null,
+                    supportingText = displayError?.let { msg -> { Text(msg, color = AdminStatusDanger) } },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isLoading,
+                onClick = {
+                    val clean = responseNote.trim()
+                    if (clean.length < 5) {
+                        localError = "Informe pelo menos 5 caracteres."
+                        return@Button
+                    }
+                    onDecision(true, clean)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = AdminStatusSuccess)
+            ) {
+                Text(if (isLoading) "Salvando..." else "Aprovar e reativar")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    enabled = !isLoading,
+                    onClick = {
+                        val clean = responseNote.trim()
+                        if (clean.length < 5) {
+                            localError = "Informe pelo menos 5 caracteres."
+                            return@TextButton
+                        }
+                        onDecision(false, clean)
+                    }
+                ) {
+                    Text("Recusar", color = AdminStatusDanger)
+                }
+                TextButton(enabled = !isLoading, onClick = onDismiss) {
+                    Text("Cancelar")
+                }
+            }
+        }
+    )
+}
+
 

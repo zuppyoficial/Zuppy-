@@ -1879,11 +1879,21 @@ test("Legacy null fields on users/{uid}: owner presence update, full edit, cross
     email_verified: true,
   }).firestore();
 
-  // Owner can update online + updatedAt even with legacy null fields
+  // Owner can update online + lastSeenAt + updatedAt even with legacy null fields
   await assertSucceeds(
     legacyOwnerDb.collection("users").doc(legacyUid).update({
       online: true,
+      lastSeenAt: now,
       updatedAt: now,
+    })
+  );
+
+  // Owner can mark self offline with lastSeenAt
+  await assertSucceeds(
+    legacyOwnerDb.collection("users").doc(legacyUid).update({
+      online: false,
+      lastSeenAt: pastDate(600),
+      updatedAt: pastDate(600),
     })
   );
 
@@ -1895,10 +1905,11 @@ test("Legacy null fields on users/{uid}: owner presence update, full edit, cross
     })
   );
 
-  // Non-owner cannot hijack online status
+  // Non-owner cannot hijack online status or lastSeenAt
   await assertFails(
     otherDb.collection("users").doc(legacyUid).update({
       online: false,
+      lastSeenAt: pastDate(300),
       updatedAt: pastDate(300),
     })
   );
@@ -1907,6 +1918,7 @@ test("Legacy null fields on users/{uid}: owner presence update, full edit, cross
   await assertFails(
     legacyOwnerDb.collection("users").doc(legacyUid).update({
       online: true,
+      lastSeenAt: pastDate(250),
       banned: false,
       updatedAt: pastDate(250),
     })
@@ -1917,6 +1929,481 @@ test("Legacy null fields on users/{uid}: owner presence update, full edit, cross
     superDb.collection("users").doc(legacyUid).update({
       verified: true,
       badgeType: "OFFICIAL",
+      updatedAt: pastDate(100),
+    })
+  );
+});
+
+test("Comment likes, emoji reactions (owner-scoped), and POST_SHARE chat messages", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const now = pastDate();
+
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_react").set({
+      authorId: ALICE_UID,
+      authorName: "Alice",
+      authorHandle: "alice",
+      authorAvatarKey: "mascot",
+      caption: "Teste de comentários",
+      hashtags: [],
+      taggedUsers: [],
+      location: "",
+      mediaKeys: ["rooftop"],
+      mediaType: "PHOTO",
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      hidden: false,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const commentRef = aliceDb.collection("posts").doc("post_react").collection("comments").doc("c1");
+  await assertSucceeds(
+    commentRef.set({
+      authorId: ALICE_UID,
+      authorName: "Alice",
+      authorHandle: "alice",
+      authorAvatarKey: "mascot",
+      text: "Oi pessoal!",
+      createdAt: now,
+    })
+  );
+
+  // Bob can like & react with allowed emoji on Alice's comment (even when maps didn't exist yet)
+  await assertSucceeds(
+    bobDb.collection("posts").doc("post_react").collection("comments").doc("c1").update({
+      likeUsers: { [BOB_UID]: true },
+      reactionUsers: { [BOB_UID]: "🔥" },
+    })
+  );
+
+  // Alice can add her own reaction without touching Bob's
+  await assertSucceeds(
+    commentRef.update({
+      [`reactionUsers.${ALICE_UID}`]: "❤️",
+    })
+  );
+
+  // Bob CANNOT overwrite Alice's reaction or edit comment text or use disallowed emoji
+  await assertFails(
+    bobDb.collection("posts").doc("post_react").collection("comments").doc("c1").update({
+      [`reactionUsers.${ALICE_UID}`]: "😂",
+    })
+  );
+  await assertFails(
+    bobDb.collection("posts").doc("post_react").collection("comments").doc("c1").update({
+      text: "Editado",
+    })
+  );
+  await assertFails(
+    bobDb.collection("posts").doc("post_react").collection("comments").doc("c1").update({
+      [`reactionUsers.${BOB_UID}`]: "🚫",
+    })
+  );
+
+  // Bob can unlike and remove his own reaction while preserving Alice's reaction
+  await assertSucceeds(
+    bobDb.collection("posts").doc("post_react").collection("comments").doc("c1").update({
+      likeUsers: {},
+      reactionUsers: { [ALICE_UID]: "❤️" },
+    })
+  );
+
+  // POST_SHARE chat message allowed in participant chat
+  const chatId = [ALICE_UID, BOB_UID].sort().join("__");
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).set({
+      participantIds: [ALICE_UID, BOB_UID].sort(),
+      userAId: ALICE_UID,
+      userAName: "Alice",
+      userAHandle: "alice",
+      userAAvatarKey: "mascot",
+      userBId: BOB_UID,
+      userBName: "Bob",
+      userBHandle: "bob",
+      userBAvatarKey: "icon",
+      lastMessageText: "Post compartilhado",
+      lastMessageType: "POST_SHARE",
+      lastSenderId: ALICE_UID,
+      unreadBy: [BOB_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("m_share").set({
+      participantIds: [ALICE_UID, BOB_UID].sort(),
+      senderId: ALICE_UID,
+      text: "Olha esse post!",
+      sharedPostId: "post_react",
+      sharedPostAuthor: "@alice",
+      sharedPostCaption: "Teste de comentários",
+      mediaKey: "rooftop",
+      messageType: "POST_SHARE",
+      seen: false,
+      audioDurationSec: 0,
+      createdAt: now,
+    })
+  );
+});
+
+test("Promote post restricted strictly to verified blue (VERIFIED/CREATOR) or yellow (OFFICIAL) authors", async () => {
+  const unverifiedUid = "unverified_u1";
+  const creatorUid = "creator_blue_u1";
+  const businessUid = "business_yellow_u1";
+  const now = pastDate();
+  const future = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("users").doc(unverifiedUid).set({
+      uid: unverifiedUid, displayName: "Comum", handle: "comum", verified: false, badgeType: "NONE",
+      followersCount: 0, followingCount: 0, postsCount: 1, online: false, suspended: false, banned: false,
+      createdAt: now, updatedAt: now,
+    });
+    await adminDb.collection("users").doc(creatorUid).set({
+      uid: creatorUid, displayName: "Criador", handle: "criador", verified: true, badgeType: "CREATOR",
+      followersCount: 100, followingCount: 5, postsCount: 1, online: false, suspended: false, banned: false,
+      createdAt: now, updatedAt: now,
+    });
+    await adminDb.collection("users").doc(businessUid).set({
+      uid: businessUid, displayName: "Empresa", handle: "empresa", verified: true, badgeType: "OFFICIAL",
+      followersCount: 250, followingCount: 2, postsCount: 1, online: false, suspended: false, banned: false,
+      createdAt: now, updatedAt: now,
+    });
+    const basePost = (authorId, handle) => ({
+      authorId, authorName: handle, authorHandle: handle, authorAvatarKey: "mascot",
+      caption: "Meu post", hashtags: [], taggedUsers: [], location: "",
+      mediaKeys: ["rooftop"], mediaType: "PHOTO", likesCount: 0, commentsCount: 0, sharesCount: 0,
+      hidden: false, pinned: false, createdAt: now, updatedAt: now,
+    });
+    await adminDb.collection("posts").doc("p_unverified").set(basePost(unverifiedUid, "comum"));
+    await adminDb.collection("posts").doc("p_creator").set(basePost(creatorUid, "criador"));
+    await adminDb.collection("posts").doc("p_business").set(basePost(businessUid, "empresa"));
+  });
+
+  const unverifiedDb = testEnv.authenticatedContext(unverifiedUid, { email: "u@example.com", email_verified: true }).firestore();
+  const creatorDb = testEnv.authenticatedContext(creatorUid, { email: "c@example.com", email_verified: true }).firestore();
+  const businessDb = testEnv.authenticatedContext(businessUid, { email: "b@example.com", email_verified: true }).firestore();
+
+  // Unverified user CANNOT promote own post
+  await assertFails(
+    unverifiedDb.collection("posts").doc("p_unverified").update({
+      promoted: true,
+      promotedLabel: "Destaque",
+      promotedUntil: future,
+      updatedAt: pastDate(50),
+    })
+  );
+
+  // Blue badge (CREATOR) CAN promote & cancel promotion on own post
+  await assertSucceeds(
+    creatorDb.collection("posts").doc("p_creator").update({
+      promoted: true,
+      promotedLabel: "Criador",
+      promotedUntil: future,
+      updatedAt: pastDate(50),
+    })
+  );
+  await assertSucceeds(
+    creatorDb.collection("posts").doc("p_creator").update({
+      promoted: false,
+      promotedLabel: "",
+      promotedUntil: null,
+      updatedAt: pastDate(20),
+    })
+  );
+
+  // Yellow badge (OFFICIAL) CAN promote own post
+  await assertSucceeds(
+    businessDb.collection("posts").doc("p_business").update({
+      promoted: true,
+      promotedLabel: "Empresa",
+      promotedUntil: future,
+      updatedAt: pastDate(50),
+    })
+  );
+
+  // Verified user CANNOT promote another user's post
+  await assertFails(
+    creatorDb.collection("posts").doc("p_business").update({
+      promoted: true,
+      promotedLabel: "Destaque",
+      promotedUntil: future,
+      updatedAt: pastDate(10),
+    })
+  );
+});
+
+
+
+
+
+test("Admin suspend/ban works on legacy user docs, self-action blocked, moderationAppeals lifecycle, and MODERATION notifications", async () => {
+  const adminUid = "super_admin_mod";
+  const targetUid = "legacy_target_user";
+  const otherUid = "other_regular_user";
+  const now = pastDate(2000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const seedDb = ctx.firestore();
+    // Legacy user document missing bio/badgeType/lastSeenAt/bannedAt/createdAt
+    await seedDb.collection("users").doc(targetUid).set({
+      uid: targetUid,
+      displayName: "Conta Antiga",
+      handle: "conta_antiga",
+      online: true,
+      suspended: false,
+      followersCount: 2,
+      followingCount: 1,
+      postsCount: 0,
+    });
+    await seedDb.collection("users").doc(adminUid).set({
+      uid: adminUid,
+      displayName: "Admin Principal",
+      handle: "weslley",
+      privateAccount: false,
+      verified: true,
+      badgeType: "OFFICIAL",
+      online: true,
+      suspended: false,
+      followersCount: 0,
+      followingCount: 0,
+      postsCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const adminDb = testEnv.authenticatedContext(adminUid, {
+    email: "weslleyizidro0@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const targetDb = testEnv.authenticatedContext(targetUid, {
+    email: "legacy@example.com",
+    email_verified: true,
+  }).firestore();
+  const otherDb = testEnv.authenticatedContext(otherUid, {
+    email: "other@example.com",
+    email_verified: true,
+  }).firestore();
+
+  // Regular user CANNOT suspend or ban another user
+  await assertFails(
+    otherDb.collection("users").doc(targetUid).update({
+      suspended: true,
+      suspendReason: "Tentativa indevida",
+      online: false,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Admin CANNOT self-suspend via direct moderation branch
+  await assertFails(
+    adminDb.collection("users").doc(adminUid).update({
+      suspended: true,
+      suspendReason: "Auto bloqueio",
+      online: false,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Admin CAN suspend legacy user doc (missing optional fields)
+  await assertSucceeds(
+    adminDb.collection("users").doc(targetUid).update({
+      suspended: true,
+      suspendReason: "Violação das diretrizes da comunidade.",
+      online: false,
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Admin CAN ban legacy user doc
+  await assertSucceeds(
+    adminDb.collection("users").doc(targetUid).update({
+      banned: true,
+      suspended: true,
+      banReason: "Reincidência grave em spam.",
+      bannedAt: pastDate(300),
+      online: false,
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Admin CAN send MODERATION notification to affected user
+  await assertSucceeds(
+    adminDb.collection("notifications").doc("notif_mod_1").set({
+      recipientId: targetUid,
+      actorId: adminUid,
+      actorName: "Moderação Zuppy",
+      actorHandle: "zuppy_admin",
+      type: "MODERATION",
+      message: "Sua conta foi suspensa. Envie uma apelação se discordar.",
+      targetId: targetUid,
+      read: false,
+      createdAt: pastDate(250),
+    })
+  );
+
+  // Affected user CAN create a PENDING moderation appeal
+  await assertSucceeds(
+    targetDb.collection("moderationAppeals").doc("appeal_1").set({
+      userId: targetUid,
+      userName: "Conta Antiga",
+      userHandle: "conta_antiga",
+      actionType: "BAN",
+      originalReason: "Reincidência grave em spam.",
+      appealMessage: "Acredito que houve um engano, minha conta foi usada normalmente sem spam.",
+      status: "PENDING",
+      createdAt: pastDate(200),
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // User CANNOT self-approve own appeal
+  await assertFails(
+    targetDb.collection("moderationAppeals").doc("appeal_1").update({
+      status: "APPROVED",
+      adminResponse: "Aprovado por mim mesmo",
+      updatedAt: pastDate(150),
+    })
+  );
+
+  // Other user CANNOT read target's appeal
+  await assertFails(
+    otherDb.collection("moderationAppeals").doc("appeal_1").get()
+  );
+
+  // Admin CAN list and approve appeal
+  await assertSucceeds(
+    adminDb.collection("moderationAppeals").doc("appeal_1").get()
+  );
+  await assertSucceeds(
+    adminDb.collection("moderationAppeals").doc("appeal_1").update({
+      status: "APPROVED",
+      adminResponse: "Revisado pela equipe: conta liberada novamente.",
+      reviewedByUid: adminUid,
+      reviewedByName: "Admin Principal",
+      reviewedAt: pastDate(100),
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Admin CAN reactivate legacy user doc cleanly
+  await assertSucceeds(
+    adminDb.collection("users").doc(targetUid).update({
+      suspended: false,
+      suspendReason: "",
+      banned: false,
+      banReason: "",
+      bannedAt: null,
+      updatedAt: pastDate(50),
+    })
+  );
+});
+
+
+test("bioLink validation, suspension duration/warnings, and promoted post metrics counters", async () => {
+  const adminUid = "super_admin_creator_tools";
+  const creatorUid = "verified_creator_tools";
+  const viewerUid = "viewer_tools";
+  const now = pastDate(2000);
+  const future = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const seedDb = ctx.firestore();
+    await seedDb.collection("users").doc(creatorUid).set({
+      uid: creatorUid,
+      displayName: "Creator Pro",
+      handle: "creator_pro",
+      bio: "Criador oficial",
+      privateAccount: false,
+      verified: true,
+      badgeType: "CREATOR",
+      online: true,
+      suspended: false,
+      followersCount: 10,
+      followingCount: 5,
+      postsCount: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await seedDb.collection("posts").doc("p_promo_metrics").set({
+      authorId: creatorUid,
+      authorName: "Creator Pro",
+      authorHandle: "creator_pro",
+      caption: "Post promovido com métricas",
+      mediaKeys: ["photo_1"],
+      mediaType: "PHOTO",
+      likesCount: 3,
+      commentsCount: 1,
+      sharesCount: 1,
+      hidden: false,
+      promoted: true,
+      promotedLabel: "Criador",
+      promotedUntil: future,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const adminDb = testEnv.authenticatedContext(adminUid, {
+    email: "weslleyizidro0@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const creatorDb = testEnv.authenticatedContext(creatorUid, {
+    email: "creator@example.com",
+    email_verified: true,
+  }).firestore();
+  const viewerDb = testEnv.authenticatedContext(viewerUid, {
+    email: "viewer@example.com",
+    email_verified: true,
+  }).firestore();
+
+  // Owner CAN set valid https bioLink
+  await assertSucceeds(
+    creatorDb.collection("users").doc(creatorUid).update({
+      bioLink: "https://zuppy.example.com/creator",
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Owner CANNOT set javascript: bioLink
+  await assertFails(
+    creatorDb.collection("users").doc(creatorUid).update({
+      bioLink: "javascript:alert(1)",
+      updatedAt: pastDate(350),
+    })
+  );
+
+  // Viewer CAN increment promoViewsCount and promoClicksCount
+  await assertSucceeds(
+    viewerDb.collection("posts").doc("p_promo_metrics").update({
+      promoViewsCount: 1,
+      promoClicksCount: 1,
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Admin CAN send warning and set suspension duration (suspendedUntil)
+  await assertSucceeds(
+    adminDb.collection("users").doc(creatorUid).update({
+      warningsCount: 1,
+      lastWarningReason: "Primeiro aviso por uso excessivo de hashtags.",
+      lastWarningAt: pastDate(200),
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("users").doc(creatorUid).update({
+      suspended: true,
+      suspendReason: "Suspensão temporária para revisão.",
+      suspendedUntil: future,
+      online: false,
       updatedAt: pastDate(100),
     })
   );

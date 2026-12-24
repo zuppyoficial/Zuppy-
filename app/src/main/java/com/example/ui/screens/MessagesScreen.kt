@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -21,14 +22,22 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -42,7 +51,10 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.Flag
@@ -50,6 +62,7 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -60,16 +73,20 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -83,9 +100,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,7 +120,11 @@ import com.example.data.ChatThread
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.VerificationBadgeType
+import com.example.data.formatChatDateSeparator
+import com.example.data.formatLastSeenLabel
+import com.example.data.formatMessageClockTime
 import com.example.data.formatRelativeTime
+import com.example.data.isCurrentlyOnline
 import com.example.ui.ZuppyViewModel
 import com.example.ui.components.BadgeMeaningDialog
 import com.example.ui.components.BadgeTypePill
@@ -109,14 +132,22 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
 import com.example.ui.components.ZuppyMediaImage
+import com.example.ui.components.rememberPresenceNowMs
+import com.example.ui.theme.ZuppyBlueGray
 import com.example.ui.theme.ZuppyBrandBrush
+import com.example.ui.theme.ZuppyCardBorder
 import com.example.ui.theme.ZuppyCoral
-import com.example.ui.theme.ZuppyMint
+import com.example.ui.theme.ZuppyNeonBlue
+import com.example.ui.theme.ZuppyPink
 import com.example.ui.theme.ZuppyViolet
+import com.example.ui.theme.ZuppyVioletSoft
 import kotlinx.coroutines.delay
 
 @Composable
-fun MessagesScreen(viewModel: ZuppyViewModel) {
+fun MessagesScreen(
+    viewModel: ZuppyViewModel,
+    onOpenUserProfile: (String) -> Unit = {}
+) {
     val activeChat by viewModel.activeChat.collectAsStateWithLifecycle()
     val chatsState by viewModel.chatsState.collectAsStateWithLifecycle()
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
@@ -127,6 +158,7 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
     val chats = (chatsState as? UiState.Success)?.data.orEmpty()
     val users = (usersState as? UiState.Success)?.data.orEmpty()
     val showOthersOnline = (userSettingsState as? UiState.Success)?.data?.viewOthersOnlineStatus ?: true
+    val presenceNowMs = rememberPresenceNowMs()
     val blockedIds = (privateInfoState as? UiState.Success)?.data?.blockedUserIds.orEmpty().toSet()
 
     var showNewChatDialog by remember { mutableStateOf(false) }
@@ -140,37 +172,63 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
         val otherUid = thread.otherUserId(viewModel.currentUserId)
         val otherUser = users.firstOrNull { it.uid == otherUid || it.id == otherUid }
         val isBlocked = otherUid in blockedIds
-
-        LaunchedEffect(thread.id, messages.size, thread.unreadBy) {
-            val hasUnread = viewModel.currentUserId in thread.unreadBy ||
-                messages.any { it.senderId != viewModel.currentUserId && !it.seen }
-            if (hasUnread) {
-                viewModel.markChatSeen(thread, messages)
+        val liveThread = remember(chats, thread) {
+            chats.firstOrNull { it.id == thread.id } ?: thread
+        }
+        val unseenIncomingCount = remember(messages, viewModel.currentUserId) {
+            messages.count { it.senderId != viewModel.currentUserId && !it.seen }
+        }
+        val lastSeenText = remember(otherUser?.lastSeenAt, presenceNowMs, showOthersOnline, isBlocked) {
+            if (!isBlocked && showOthersOnline && otherUser != null && !otherUser.isCurrentlyOnline(presenceNowMs)) {
+                formatLastSeenLabel(otherUser.lastSeenAt, presenceNowMs)
+            } else {
+                ""
             }
         }
 
+        LaunchedEffect(liveThread.id, messages.size, liveThread.unreadBy, unseenIncomingCount) {
+            val hasUnread = viewModel.currentUserId in liveThread.unreadBy || unseenIncomingCount > 0
+            if (hasUnread) {
+                viewModel.markChatSeen(liveThread, messages)
+            }
+        }
+
+        val context = LocalContext.current
+        val clipboardManager = LocalClipboardManager.current
         var showReportDialog by remember(thread.id) { mutableStateOf(false) }
         var reportingMessage by remember(thread.id) { mutableStateOf<ChatMessage?>(null) }
         var showSupportDialog by remember(thread.id) { mutableStateOf(false) }
         var showBlockConfirmDialog by remember(thread.id) { mutableStateOf(false) }
+        var showSharedMediaDialog by remember(thread.id) { mutableStateOf(false) }
         var messageForActions by remember(thread.id) { mutableStateOf<ChatMessage?>(null) }
         var messageToDelete by remember(thread.id) { mutableStateOf<ChatMessage?>(null) }
         var replyingTo by remember(thread.id) { mutableStateOf<ChatMessage?>(null) }
         var fullScreenPhotoKey by remember(thread.id) { mutableStateOf<String?>(null) }
 
+        val sharedPhotoKeys = remember(messages) {
+            messages.filter { !it.deleted && !it.hiddenByAdmin && it.messageType == "PHOTO" && it.mediaKey.isNotBlank() }
+                .map { it.mediaKey }
+        }
+
         ChatConversationView(
-            thread = thread,
+            thread = liveThread,
             myUid = viewModel.currentUserId,
-            otherOnline = !isBlocked && showOthersOnline && otherUser?.online == true,
+            otherOnline = !isBlocked && showOthersOnline && otherUser?.isCurrentlyOnline(presenceNowMs) == true,
+            lastSeenText = lastSeenText,
             otherBadge = otherUser?.activeBadgeType(),
             onBadgeClick = { badge ->
-                badgeInfoTarget = badge to thread.otherName(viewModel.currentUserId)
+                badgeInfoTarget = badge to liveThread.otherName(viewModel.currentUserId)
             },
             isBlocked = isBlocked,
+            messagesState = messagesState,
             messages = messages,
             replyingTo = replyingTo,
             onClearReply = { replyingTo = null },
             onBack = { viewModel.selectChat(null) },
+            onOpenProfile = {
+                if (otherUid.isNotBlank()) onOpenUserProfile(otherUid)
+            },
+            onOpenSharedMedia = { showSharedMediaDialog = true },
             onSendText = { text ->
                 val rep = replyingTo
                 viewModel.sendMessage(
@@ -230,24 +288,38 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
             onOpenSupportChat = { showSupportDialog = true }
         )
 
+        if (showSharedMediaDialog) {
+            SharedChatMediaDialog(
+                otherName = liveThread.otherName(viewModel.currentUserId),
+                photoKeys = sharedPhotoKeys,
+                onDismiss = { showSharedMediaDialog = false },
+                onOpenPhoto = { key ->
+                    showSharedMediaDialog = false
+                    fullScreenPhotoKey = key
+                }
+            )
+        }
+
         messageForActions?.let { msg ->
             val isMine = msg.senderId == viewModel.currentUserId
+            val canCopy = msg.text.isNotBlank() && msg.messageType in setOf("TEXT", "STICKER", "POST_SHARE")
             AlertDialog(
                 onDismissRequest = { messageForActions = null },
-                title = { Text("Opções da mensagem", fontWeight = FontWeight.Bold) },
+                containerColor = Color(0xFF101530),
+                title = { Text("Opções da mensagem", fontWeight = FontWeight.Bold, color = Color.White) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = previewTextForMessage(msg),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = ZuppyBlueGray,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(bottom = 8.dp)
                         )
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            color = Color(0xFF182046),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -261,14 +333,37 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Text("Responder mensagem", style = MaterialTheme.typography.bodyMedium)
+                                Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, tint = ZuppyNeonBlue)
+                                Text("Responder mensagem", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                            }
+                        }
+                        if (canCopy) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFF182046),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        clipboardManager.setText(AnnotatedString(msg.text))
+                                        Toast.makeText(context, "Texto copiado", Toast.LENGTH_SHORT).show()
+                                        messageForActions = null
+                                    }
+                                    .testTag("chat_action_copy")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = ZuppyViolet)
+                                    Text("Copiar texto", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                                }
                             }
                         }
                         if (isMine) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = ZuppyCoral.copy(alpha = 0.12f),
+                                color = ZuppyCoral.copy(alpha = 0.14f),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
@@ -423,12 +518,11 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
                         }.take(100)
                         val supportMessage = buildString {
                             append("Enviei um relato para análise da equipe Zuppy.\n")
-                            append("Pessoa: $otherName (@$otherHandle)\n")
+                            append("Pessoa relatada: $otherName (@$otherHandle)\n")
                             append("Motivo: $reasonLabel\n")
                             if (!snippet.isNullOrBlank()) append("Mensagem relatada: $snippet\n")
-                            if (details.isNotBlank()) append("Detalhes: ${details.trim()}\n")
-                            append("ID da conversa: ${thread.id}")
-                        }.take(1000)
+                            if (details.isNotBlank()) append("Resumo: ${details.trim()}")
+                        }.trim().take(1000)
                         viewModel.createSupportTicket(
                             subject = subject,
                             category = "DENUNCIA",
@@ -447,8 +541,14 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
                 onSubmit = { subject, category, message ->
                     showSupportDialog = false
                     val otherHandle = thread.otherHandle(viewModel.currentUserId)
-                    val enriched = "$message\n\n[Referente à conversa com @$otherHandle · ID: ${thread.id}]".take(1000)
+                    val enriched = "$message\n\nConversa relacionada: @$otherHandle".take(1000)
                     viewModel.createSupportTicket(subject, category, enriched)
+                },
+                onSubmitWithAttachment = { subject, category, message, attachmentDataUrl ->
+                    showSupportDialog = false
+                    val otherHandle = thread.otherHandle(viewModel.currentUserId)
+                    val enriched = "$message\n\nConversa relacionada: @$otherHandle".take(1000)
+                    viewModel.createSupportTicket(subject, category, enriched, attachmentDataUrl)
                 }
             )
         }
@@ -465,7 +565,7 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 100.dp)
+            contentPadding = PaddingValues(bottom = 120.dp)
         ) {
             item(key = "header") {
                 Column(
@@ -479,33 +579,74 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Conversas", style = MaterialTheme.typography.headlineMedium)
-                        Button(
-                            onClick = { showNewChatDialog = true },
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.testTag("new_chat_button")
+                        Text(
+                            text = "Conversas",
+                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val newChatShape = RoundedCornerShape(999.dp)
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(newChatShape)
+                                .background(ZuppyBrandBrush)
+                                .clickable { showNewChatDialog = true }
+                                .testTag("new_chat_button"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.AddComment, null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.size(6.dp))
-                            Text("Nova")
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.AddComment, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = "Nova",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Buscar por nome, @usuário ou mensagem") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        placeholder = {
+                            Text(
+                                text = "Buscar conversas",
+                                color = ZuppyBlueGray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = ZuppyBlueGray,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
                                 IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Limpar busca")
+                                    Icon(Icons.Rounded.Close, contentDescription = "Limpar busca", tint = ZuppyBlueGray)
                                 }
                             }
                         },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                            focusedBorderColor = ZuppyVioletSoft,
+                            unfocusedBorderColor = ZuppyCardBorder,
+                            cursorColor = ZuppyPink
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .testTag("chats_search_input")
                     )
                 }
@@ -524,8 +665,21 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         if (chats.isEmpty()) {
-                            Button(onClick = { showNewChatDialog = true }, shape = RoundedCornerShape(16.dp)) {
-                                Text("Iniciar conversa")
+                            val ctaShape = RoundedCornerShape(16.dp)
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(ctaShape)
+                                    .background(ZuppyBrandBrush)
+                                    .clickable { showNewChatDialog = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Iniciar conversa",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                                )
                             }
                         }
                     }
@@ -537,16 +691,31 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
                     val otherBadge = otherUser?.activeBadgeType()
                     val unread = viewModel.currentUserId in thread.unreadBy
                     val isBlocked = otherUid in blockedIds
+                    val previewRaw = thread.lastMessageText.trim()
+                    val previewLower = previewRaw.lowercase()
+                    val previewIcon = when {
+                        isBlocked -> Icons.Rounded.Block
+                        previewLower == "figurinha" || previewLower.startsWith("figurinha ") -> Icons.Rounded.EmojiEmotions
+                        previewLower.contains("mensagem de voz") || previewLower.startsWith("áudio") -> Icons.Rounded.GraphicEq
+                        previewLower == "foto" || previewLower.startsWith("foto ") -> Icons.Rounded.PhotoLibrary
+                        else -> null
+                    }
+                    val cardShape = RoundedCornerShape(18.dp)
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .clip(cardShape)
                             .clickable { viewModel.selectChat(thread) },
-                        shape = MaterialTheme.shapes.medium,
-                        color = if (unread) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface
+                        shape = cardShape,
+                        color = if (unread) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            width = 0.85.dp,
+                            color = if (unread) ZuppyPink.copy(alpha = 0.34f) else ZuppyCardBorder.copy(alpha = 0.65f)
+                        )
                     ) {
                         Row(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -554,16 +723,23 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
                                 avatarKey = thread.otherAvatarKey(viewModel.currentUserId),
                                 displayName = thread.otherName(viewModel.currentUserId),
                                 size = 50.dp,
-                                online = !isBlocked && showOthersOnline && otherUser?.online == true
+                                online = !isBlocked && showOthersOnline && otherUser?.isCurrentlyOnline(presenceNowMs) == true
                             )
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
                                         text = thread.otherName(viewModel.currentUserId),
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontSize = 15.sp,
+                                            fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
@@ -571,7 +747,7 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
                                     if (otherBadge != null) {
                                         VerifiedBadge(
                                             badgeType = otherBadge,
-                                            size = 16.dp,
+                                            size = 15.dp,
                                             modifier = Modifier.testTag("chat_list_verified_badge_${thread.id}")
                                         )
                                     }
@@ -579,36 +755,64 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
                                         Icon(
                                             imageVector = Icons.Rounded.Block,
                                             contentDescription = "Bloqueado",
-                                            tint = ZuppyCoral,
-                                            modifier = Modifier.size(15.dp)
+                                            tint = ZuppyPink,
+                                            modifier = Modifier.size(14.dp)
                                         )
                                     }
                                 }
-                                Text(
-                                    text = if (isBlocked) "Usuário bloqueado" else thread.lastMessageText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = when {
-                                        isBlocked -> ZuppyCoral
-                                        unread -> ZuppyMint
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (previewIcon != null) {
+                                        Icon(
+                                            imageVector = previewIcon,
+                                            contentDescription = null,
+                                            tint = when {
+                                                isBlocked -> ZuppyPink
+                                                unread -> ZuppyNeonBlue
+                                                else -> ZuppyBlueGray
+                                            },
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isBlocked) "Usuário bloqueado" else previewRaw.ifBlank { "Inicie a conversa" },
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 13.sp,
+                                            fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal
+                                        ),
+                                        color = when {
+                                            isBlocked -> ZuppyPink
+                                            unread -> MaterialTheme.colorScheme.onSurface
+                                            else -> ZuppyBlueGray
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
                                 Text(
                                     text = formatRelativeTime(thread.updatedAt),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal
+                                    ),
+                                    color = if (unread) ZuppyPink else ZuppyBlueGray
                                 )
                                 if (unread) {
                                     Box(
                                         modifier = Modifier
-                                            .size(10.dp)
+                                            .size(9.dp)
                                             .clip(CircleShape)
-                                            .background(ZuppyCoral)
+                                            .background(ZuppyPink)
                                     )
+                                } else {
+                                    Spacer(modifier = Modifier.size(9.dp))
                                 }
                             }
                         }
@@ -647,7 +851,7 @@ fun MessagesScreen(viewModel: ZuppyViewModel) {
                                     avatarKey = user.avatarKey,
                                     displayName = user.displayName,
                                     size = 40.dp,
-                                    online = !isBlocked && showOthersOnline && user.online
+                                    online = !isBlocked && showOthersOnline && user.isCurrentlyOnline(presenceNowMs)
                                 )
                                 Column {
                                     Row(
@@ -691,19 +895,107 @@ private fun previewTextForMessage(msg: ChatMessage): String = when {
     else -> msg.text.trim().take(120)
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+private sealed interface ChatListItem {
+    data class DateHeader(val key: String, val label: String) : ChatListItem
+    data class MessageRow(
+        val msg: ChatMessage,
+        val isFirstInGroup: Boolean,
+        val isLastInGroup: Boolean
+    ) : ChatListItem
+}
+
+@Composable
+private fun SharedChatMediaDialog(
+    otherName: String,
+    photoKeys: List<String>,
+    onDismiss: () -> Unit,
+    onOpenPhoto: (String) -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFF0F1430),
+            border = BorderStroke(1.dp, ZuppyCardBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .widthIn(max = 520.dp)
+                .heightIn(max = 540.dp)
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Mídia compartilhada",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Fotos na conversa com $otherName",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ZuppyBlueGray
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Fechar", tint = ZuppyBlueGray)
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                if (photoKeys.isEmpty()) {
+                    EmptyStateCard(
+                        icon = Icons.Rounded.Collections,
+                        title = "Nenhuma foto ainda",
+                        subtitle = "As fotos enviadas nesta conversa aparecerão aqui."
+                    )
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(photoKeys) { key ->
+                            ZuppyMediaImage(
+                                mediaKey = key,
+                                contentDescription = "Foto compartilhada — toque para ampliar",
+                                modifier = Modifier
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onOpenPhoto(key) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ChatConversationView(
     thread: ChatThread,
     myUid: String,
     otherOnline: Boolean,
+    lastSeenText: String = "",
     otherBadge: VerificationBadgeType? = null,
     onBadgeClick: (VerificationBadgeType) -> Unit = {},
     isBlocked: Boolean,
+    messagesState: UiState<List<ChatMessage>>,
     messages: List<ChatMessage>,
     replyingTo: ChatMessage?,
     onClearReply: () -> Unit,
     onBack: () -> Unit,
+    onOpenProfile: () -> Unit = {},
+    onOpenSharedMedia: () -> Unit = {},
     onSendText: (String) -> Unit,
     onSendPhoto: (String) -> Unit,
     onSendAudio: (Long, String) -> Unit,
@@ -720,6 +1012,8 @@ private fun ChatConversationView(
     var draft by remember { mutableStateOf("") }
     var showStickerTray by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var inChatSearch by remember { mutableStateOf("") }
     var isRecording by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableLongStateOf(0L) }
     var audioError by remember { mutableStateOf<String?>(null) }
@@ -728,6 +1022,32 @@ private fun ChatConversationView(
     val voiceRecorder = remember(context) { VoiceNoteRecorder(context) }
     val voicePlayer = remember(context) { VoiceNotePlayer(context) }
 
+    val displayedMessages = remember(messages, inChatSearch) {
+        val q = inChatSearch.trim().lowercase()
+        if (q.isEmpty()) messages
+        else messages.filter { !it.deleted && !it.hiddenByAdmin && it.text.lowercase().contains(q) }
+    }
+
+    val chatItems = remember(displayedMessages) {
+        buildList {
+            var previousDay: String? = null
+            displayedMessages.forEachIndexed { index, msg ->
+                val dayLabel = formatChatDateSeparator(msg.createdAt)
+                if (dayLabel != previousDay) {
+                    add(ChatListItem.DateHeader(key = "date_${dayLabel}_$index", label = dayLabel))
+                    previousDay = dayLabel
+                }
+                val prev = displayedMessages.getOrNull(index - 1)
+                val next = displayedMessages.getOrNull(index + 1)
+                val prevSameDay = prev != null && formatChatDateSeparator(prev.createdAt) == dayLabel
+                val nextSameDay = next != null && formatChatDateSeparator(next.createdAt) == dayLabel
+                val isFirst = !prevSameDay || prev?.senderId != msg.senderId
+                val isLast = !nextSameDay || next?.senderId != msg.senderId
+                add(ChatListItem.MessageRow(msg = msg, isFirstInGroup = isFirst, isLastInGroup = isLast))
+            }
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             voiceRecorder.stopAndDiscard()
@@ -735,9 +1055,9 @@ private fun ChatConversationView(
         }
     }
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    LaunchedEffect(chatItems.size, inChatSearch) {
+        if (chatItems.isNotEmpty() && inChatSearch.isBlank()) {
+            listState.scrollToItem(chatItems.lastIndex)
         }
     }
 
@@ -781,12 +1101,15 @@ private fun ChatConversationView(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(bottom = 84.dp)
+            .background(Color(0xFF0A0E24))
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
     ) {
-        // Conversation Header
+        // Single Conversation Header
         Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp
+            color = Color(0xFF0E132E),
+            border = BorderStroke(0.5.dp, ZuppyCardBorder)
         ) {
             Row(
                 modifier = Modifier
@@ -795,67 +1118,71 @@ private fun ChatConversationView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back))
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("chat_back_button")
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.cd_back),
+                        tint = Color.White
+                    )
                 }
-                ZuppyAvatar(
-                    avatarKey = thread.otherAvatarKey(myUid),
-                    displayName = thread.otherName(myUid),
-                    size = 40.dp,
-                    online = otherOnline
-                )
-                Column(
+                Row(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = 6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onOpenProfile)
+                        .padding(vertical = 2.dp, horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = thread.otherName(myUid),
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (otherBadge != null) {
-                            VerifiedBadge(
-                                badgeType = otherBadge,
-                                size = 18.dp,
-                                onClick = { onBadgeClick(otherBadge) },
-                                modifier = Modifier.testTag("chat_header_verified_badge")
+                    ZuppyAvatar(
+                        avatarKey = thread.otherAvatarKey(myUid),
+                        displayName = thread.otherName(myUid),
+                        size = 42.dp,
+                        online = otherOnline
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = thread.otherName(myUid),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (otherBadge != null) {
+                                VerifiedBadge(
+                                    badgeType = otherBadge,
+                                    size = 16.dp,
+                                    onClick = { onBadgeClick(otherBadge) },
+                                    modifier = Modifier.testTag("chat_header_verified_badge")
+                                )
+                            }
                         }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                        val subtitle = when {
+                            isBlocked -> "Bloqueado"
+                            otherOnline -> "@${thread.otherHandle(myUid)} · Online agora"
+                            lastSeenText.isNotBlank() -> "@${thread.otherHandle(myUid)} · $lastSeenText"
+                            else -> "@${thread.otherHandle(myUid)}"
+                        }
                         Text(
-                            text = when {
-                                isBlocked -> "Bloqueado"
-                                otherOnline -> "Online agora"
-                                else -> "@${thread.otherHandle(myUid)}"
-                            },
+                            text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = when {
-                                isBlocked -> ZuppyCoral
-                                otherOnline -> ZuppyMint
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                isBlocked -> ZuppyPink
+                                otherOnline -> ZuppyNeonBlue
+                                else -> ZuppyBlueGray
                             },
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            overflow = TextOverflow.Ellipsis
                         )
-                        if (otherBadge != null && !isBlocked) {
-                            BadgeTypePill(
-                                badgeType = otherBadge,
-                                onClick = { onBadgeClick(otherBadge) },
-                                modifier = Modifier.testTag("chat_header_badge_pill")
-                            )
-                        }
                     }
                 }
                 Box {
@@ -865,15 +1192,55 @@ private fun ChatConversationView(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "Opções da conversa"
+                            contentDescription = "Opções da conversa",
+                            tint = Color.White
                         )
                     }
                     DropdownMenu(
                         expanded = showMoreMenu,
-                        onDismissRequest = { showMoreMenu = false }
+                        onDismissRequest = { showMoreMenu = false },
+                        containerColor = Color(0xFF131936)
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Relatar conversa") },
+                            text = { Text("Ver perfil", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null, tint = ZuppyNeonBlue) },
+                            onClick = {
+                                showMoreMenu = false
+                                onOpenProfile()
+                            },
+                            modifier = Modifier.testTag("chat_view_profile_option")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Buscar na conversa", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = ZuppyViolet) },
+                            onClick = {
+                                showMoreMenu = false
+                                showSearchBar = !showSearchBar
+                                if (!showSearchBar) inChatSearch = ""
+                            },
+                            modifier = Modifier.testTag("chat_search_option")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Mídia compartilhada", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Rounded.Collections, contentDescription = null, tint = ZuppyNeonBlue) },
+                            onClick = {
+                                showMoreMenu = false
+                                onOpenSharedMedia()
+                            },
+                            modifier = Modifier.testTag("chat_shared_media_option")
+                        )
+                        HorizontalDivider(color = ZuppyCardBorder)
+                        DropdownMenuItem(
+                            text = { Text(if (isBlocked) "Desbloquear usuário" else "Bloquear usuário", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null, tint = ZuppyPink) },
+                            onClick = {
+                                showMoreMenu = false
+                                onToggleBlock()
+                            },
+                            modifier = Modifier.testTag("chat_block_user_option")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Denunciar conversa", color = Color.White) },
                             leadingIcon = { Icon(Icons.Rounded.Flag, contentDescription = null, tint = ZuppyCoral) },
                             onClick = {
                                 showMoreMenu = false
@@ -882,19 +1249,8 @@ private fun ChatConversationView(
                             modifier = Modifier.testTag("chat_report_conversation_option")
                         )
                         DropdownMenuItem(
-                            text = { Text(if (isBlocked) "Desbloquear usuário" else "Bloquear usuário") },
-                            leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null, tint = ZuppyCoral) },
-                            onClick = {
-                                showMoreMenu = false
-                                onToggleBlock()
-                            },
-                            modifier = Modifier.testTag("chat_block_user_option")
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Falar com o Suporte") },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.SupportAgent, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            },
+                            text = { Text("Falar com o Suporte", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Rounded.SupportAgent, contentDescription = null, tint = ZuppyNeonBlue) },
                             onClick = {
                                 showMoreMenu = false
                                 onOpenSupportChat()
@@ -906,184 +1262,403 @@ private fun ChatConversationView(
             }
         }
 
-        // Messages list
-        LazyColumn(
-            state = listState,
+        // In-chat Search Bar
+        AnimatedVisibility(visible = showSearchBar) {
+            Surface(
+                color = Color(0xFF101634),
+                border = BorderStroke(0.5.dp, ZuppyCardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = inChatSearch,
+                        onValueChange = { inChatSearch = it },
+                        placeholder = { Text("Buscar nesta conversa...", color = ZuppyBlueGray) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = ZuppyNeonBlue) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ZuppyNeonBlue,
+                            unfocusedBorderColor = ZuppyCardBorder,
+                            focusedContainerColor = Color(0xFF161D42),
+                            unfocusedContainerColor = Color(0xFF161D42),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("chat_in_conversation_search_input")
+                    )
+                    IconButton(
+                        onClick = {
+                            inChatSearch = ""
+                            showSearchBar = false
+                        }
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Fechar busca", tint = ZuppyBlueGray)
+                    }
+                }
+            }
+        }
+
+        // Messages area (anchored cleanly above composer)
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            contentPadding = PaddingValues(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(messages, key = { it.id }) { msg ->
-                val isMine = msg.senderId == myUid
-                val isPlaying = playingMessageId == msg.id
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(
-                            topStart = 18.dp,
-                            topEnd = 18.dp,
-                            bottomStart = if (isMine) 18.dp else 4.dp,
-                            bottomEnd = if (isMine) 4.dp else 18.dp
-                        ),
-                        color = when {
-                            msg.hiddenByAdmin -> ZuppyCoral.copy(alpha = 0.14f)
-                            msg.deleted -> MaterialTheme.colorScheme.surfaceVariant
-                            isMine -> ZuppyViolet
-                            else -> MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        border = if (msg.hiddenByAdmin) BorderStroke(1.dp, ZuppyCoral.copy(alpha = 0.4f)) else null,
+            when {
+                messagesState is UiState.Loading -> {
+                    CircularProgressIndicator(
+                        color = ZuppyNeonBlue,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+                messagesState is UiState.Error -> {
+                    EmptyStateCard(
+                        icon = Icons.Rounded.Forum,
+                        title = "Erro ao carregar conversa",
+                        subtitle = messagesState.message,
                         modifier = Modifier
-                            .widthIn(max = 280.dp)
-                            .combinedClickable(
-                                onClick = {
-                                    if (!msg.deleted && !msg.hiddenByAdmin && msg.messageType == "PHOTO" && msg.mediaKey.isNotBlank()) {
-                                        onOpenPhoto(msg.mediaKey)
-                                    }
-                                },
-                                onLongClick = { onMessageLongPress(msg) }
-                            )
+                            .align(Alignment.Center)
+                            .padding(24.dp)
+                    )
+                }
+                chatItems.isEmpty() && inChatSearch.isNotBlank() -> {
+                    EmptyStateCard(
+                        icon = Icons.Rounded.Search,
+                        title = "Nenhuma mensagem encontrada",
+                        subtitle = "Tente outro termo para buscar na conversa.",
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp)
+                    )
+                }
+                chatItems.isEmpty() -> {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            if (msg.hiddenByAdmin) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = ZuppyCoral, modifier = Modifier.size(16.dp))
-                                    Text(
-                                        text = "Mensagem ocultada pela moderação",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = ZuppyCoral
-                                    )
-                                }
-                                if (msg.moderationReason.isNotBlank()) {
-                                    Text(
-                                        text = msg.moderationReason,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 4.dp)
-                                    )
-                                }
-                            } else if (msg.deleted) {
-                                Text(
-                                    text = "Mensagem apagada",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontStyle = FontStyle.Italic,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else {
-                                if (msg.replyToText.isNotBlank()) {
+                        ZuppyAvatar(
+                            avatarKey = thread.otherAvatarKey(myUid),
+                            displayName = thread.otherName(myUid),
+                            size = 64.dp,
+                            online = otherOnline
+                        )
+                        Text(
+                            text = "Comece uma conversa com ${thread.otherName(myUid)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Envie uma mensagem, foto ou áudio para quebrar o gelo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ZuppyBlueGray
+                        )
+                        if (!isBlocked) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf("Olá! Tudo bem?", "Vi sua publicação!", "Vamos conversar?").forEach { starter ->
                                     Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (isMine) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color(0xFF171E40),
+                                        border = BorderStroke(1.dp, ZuppyNeonBlue.copy(alpha = 0.45f)),
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(bottom = 6.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .clickable { onSendText(starter) }
                                     ) {
                                         Text(
-                                            text = "${if (msg.replyToSenderId == myUid) "Você" else thread.otherName(myUid)}: ${msg.replyToText}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (isMine) Color.White.copy(alpha = 0.9f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                        )
-                                    }
-                                }
-                                when (msg.messageType) {
-                                    "PHOTO" -> {
-                                        ZuppyMediaImage(
-                                            mediaKey = msg.mediaKey,
-                                            contentDescription = "Foto enviada — toque para ampliar",
-                                            modifier = Modifier
-                                                .size(width = 210.dp, height = 160.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                        )
-                                    }
-                                    "AUDIO" -> {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            IconButton(
-                                                onClick = {
-                                                    if (isPlaying) {
-                                                        voicePlayer.stop()
-                                                        playingMessageId = null
-                                                    } else if (msg.audioDataUrl.isNotBlank()) {
-                                                        playingMessageId = msg.id
-                                                        voicePlayer.playDataUrl(
-                                                            dataUrl = msg.audioDataUrl,
-                                                            onError = { err ->
-                                                                playingMessageId = null
-                                                                audioError = err
-                                                            },
-                                                            onComplete = { playingMessageId = null }
-                                                        )
-                                                    } else {
-                                                        audioError = "Este áudio antigo não possui arquivo reproduzível."
-                                                    }
-                                                },
-                                                modifier = Modifier
-                                                    .size(48.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        if (isMine) Color.White.copy(alpha = 0.18f)
-                                                        else MaterialTheme.colorScheme.primaryContainer
-                                                    )
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                                                    contentDescription = if (isPlaying) "Parar áudio" else "Reproduzir áudio",
-                                                    tint = if (isMine) Color.White else MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                            Icon(Icons.Rounded.GraphicEq, null, tint = if (isMine) ZuppyMint else MaterialTheme.colorScheme.primary)
-                                            Text(
-                                                text = if (isPlaying) "Reproduzindo..." else "Áudio · ${msg.audioDurationSec}s",
-                                                color = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface,
-                                                style = MaterialTheme.typography.bodyMedium
-                                            )
-                                        }
-                                    }
-                                    "STICKER" -> {
-                                        Text(text = msg.text, fontSize = 36.sp)
-                                    }
-                                    else -> {
-                                        Text(
-                                            text = msg.text,
-                                            color = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface,
-                                            style = MaterialTheme.typography.bodyMedium
+                                            text = starter,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                         )
                                     }
                                 }
                             }
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.End)
-                                    .padding(top = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = formatRelativeTime(msg.createdAt),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isMine && !msg.deleted && !msg.hiddenByAdmin) Color.White.copy(alpha = 0.72f)
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (isMine && !msg.deleted && !msg.hiddenByAdmin) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DoneAll,
-                                        contentDescription = if (msg.seen) "Visualizada" else "Enviada",
-                                        tint = if (msg.seen) ZuppyMint else Color.White.copy(alpha = 0.6f),
-                                        modifier = Modifier.size(14.dp)
+                        }
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp),
+                        contentPadding = PaddingValues(top = 12.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom)
+                    ) {
+                        items(
+                            items = chatItems,
+                            key = { item ->
+                                when (item) {
+                                    is ChatListItem.DateHeader -> item.key
+                                    is ChatListItem.MessageRow -> item.msg.id
+                                }
+                            }
+                        ) { item ->
+                            when (item) {
+                                is ChatListItem.DateHeader -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color(0xFF161D40),
+                                            border = BorderStroke(0.5.dp, ZuppyCardBorder)
+                                        ) {
+                                            Text(
+                                                text = item.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ZuppyBlueGray,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                is ChatListItem.MessageRow -> {
+                                    val msg = item.msg
+                                    val isMine = msg.senderId == myUid
+                                    val isPlaying = playingMessageId == msg.id
+                                    val topPad = if (item.isFirstInGroup) 8.dp else 0.dp
+                                    val bubbleShape = RoundedCornerShape(
+                                        topStart = if (!isMine && !item.isFirstInGroup) 6.dp else 18.dp,
+                                        topEnd = if (isMine && !item.isFirstInGroup) 6.dp else 18.dp,
+                                        bottomStart = if (!isMine && item.isLastInGroup) 4.dp else if (!isMine) 6.dp else 18.dp,
+                                        bottomEnd = if (isMine && item.isLastInGroup) 4.dp else if (isMine) 6.dp else 18.dp
                                     )
+                                    val useGradient = isMine && !msg.deleted && !msg.hiddenByAdmin
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = topPad),
+                                        horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .widthIn(max = 286.dp)
+                                                .clip(bubbleShape)
+                                                .then(
+                                                    when {
+                                                        msg.hiddenByAdmin -> Modifier.background(ZuppyCoral.copy(alpha = 0.14f))
+                                                        msg.deleted -> Modifier.background(Color(0xFF151C3A))
+                                                        useGradient -> Modifier.background(ZuppyBrandBrush)
+                                                        else -> Modifier.background(Color(0xFF1B234A))
+                                                    }
+                                                )
+                                                .combinedClickable(
+                                                    onClick = {
+                                                        if (!msg.deleted && !msg.hiddenByAdmin && msg.messageType == "PHOTO" && msg.mediaKey.isNotBlank()) {
+                                                            onOpenPhoto(msg.mediaKey)
+                                                        }
+                                                    },
+                                                    onLongClick = { onMessageLongPress(msg) }
+                                                )
+                                        ) {
+                                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                                if (msg.hiddenByAdmin) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Icon(Icons.Rounded.Shield, contentDescription = null, tint = ZuppyCoral, modifier = Modifier.size(16.dp))
+                                                        Text(
+                                                            text = "Mensagem ocultada pela moderação",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = ZuppyCoral
+                                                        )
+                                                    }
+                                                    if (msg.moderationReason.isNotBlank()) {
+                                                        Text(
+                                                            text = msg.moderationReason,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = ZuppyBlueGray,
+                                                            modifier = Modifier.padding(top = 4.dp)
+                                                        )
+                                                    }
+                                                } else if (msg.deleted) {
+                                                    Text(
+                                                        text = "Mensagem apagada",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontStyle = FontStyle.Italic,
+                                                        color = ZuppyBlueGray
+                                                    )
+                                                } else {
+                                                    if (msg.replyToText.isNotBlank()) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            color = if (isMine) Color.Black.copy(alpha = 0.2f) else Color(0xFF121836),
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(bottom = 6.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "${if (msg.replyToSenderId == myUid) "Você" else thread.otherName(myUid)}: ${msg.replyToText}",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = if (isMine) Color.White.copy(alpha = 0.92f) else ZuppyBlueGray,
+                                                                maxLines = 2,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    when (msg.messageType) {
+                                                        "PHOTO" -> {
+                                                            ZuppyMediaImage(
+                                                                mediaKey = msg.mediaKey,
+                                                                contentDescription = "Foto enviada — toque para ampliar",
+                                                                modifier = Modifier
+                                                                    .size(width = 216.dp, height = 164.dp)
+                                                                    .clip(RoundedCornerShape(12.dp))
+                                                            )
+                                                        }
+                                                        "AUDIO" -> {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                            ) {
+                                                                IconButton(
+                                                                    onClick = {
+                                                                        if (isPlaying) {
+                                                                            voicePlayer.stop()
+                                                                            playingMessageId = null
+                                                                        } else if (msg.audioDataUrl.isNotBlank()) {
+                                                                            playingMessageId = msg.id
+                                                                            voicePlayer.playDataUrl(
+                                                                                dataUrl = msg.audioDataUrl,
+                                                                                onError = { err ->
+                                                                                    playingMessageId = null
+                                                                                    audioError = err
+                                                                                },
+                                                                                onComplete = { playingMessageId = null }
+                                                                            )
+                                                                        } else {
+                                                                            audioError = "Este áudio antigo não possui arquivo reproduzível."
+                                                                        }
+                                                                    },
+                                                                    modifier = Modifier
+                                                                        .size(48.dp)
+                                                                        .clip(CircleShape)
+                                                                        .background(
+                                                                            if (isMine) Color.White.copy(alpha = 0.2f)
+                                                                            else ZuppyNeonBlue.copy(alpha = 0.16f)
+                                                                        )
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                                                        contentDescription = if (isPlaying) "Parar áudio" else "Reproduzir áudio",
+                                                                        tint = if (isMine) Color.White else ZuppyNeonBlue
+                                                                    )
+                                                                }
+                                                                Icon(Icons.Rounded.GraphicEq, null, tint = if (isMine) Color.White else ZuppyNeonBlue)
+                                                                Text(
+                                                                    text = if (isPlaying) "Reproduzindo..." else "Áudio · ${msg.audioDurationSec}s",
+                                                                    color = Color.White,
+                                                                    style = MaterialTheme.typography.bodyMedium
+                                                                )
+                                                            }
+                                                        }
+                                                        "STICKER" -> {
+                                                            Text(text = msg.text, fontSize = 36.sp)
+                                                        }
+                                                        "POST_SHARE" -> {
+                                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(12.dp),
+                                                                    color = if (isMine) Color.Black.copy(alpha = 0.18f) else Color(0xFF121836)
+                                                                ) {
+                                                                    Column(
+                                                                        modifier = Modifier.padding(8.dp),
+                                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                                    ) {
+                                                                        if (msg.mediaKey.isNotBlank()) {
+                                                                            ZuppyMediaImage(
+                                                                                mediaKey = msg.mediaKey,
+                                                                                contentDescription = "Publicação compartilhada",
+                                                                                modifier = Modifier
+                                                                                    .size(width = 216.dp, height = 140.dp)
+                                                                                    .clip(RoundedCornerShape(10.dp))
+                                                                            )
+                                                                        }
+                                                                        if (msg.sharedPostAuthor.isNotBlank()) {
+                                                                            Text(
+                                                                                text = "Publicação de ${msg.sharedPostAuthor}",
+                                                                                color = Color.White,
+                                                                                style = MaterialTheme.typography.labelMedium,
+                                                                                fontWeight = FontWeight.Bold
+                                                                            )
+                                                                        }
+                                                                        if (msg.sharedPostCaption.isNotBlank()) {
+                                                                            Text(
+                                                                                text = msg.sharedPostCaption,
+                                                                                color = Color.White.copy(alpha = 0.88f),
+                                                                                style = MaterialTheme.typography.bodySmall,
+                                                                                maxLines = 2
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                }
+                                                                if (msg.text.isNotBlank()) {
+                                                                    Text(
+                                                                        text = msg.text,
+                                                                        color = Color.White,
+                                                                        style = MaterialTheme.typography.bodyMedium
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                        else -> {
+                                                            Text(
+                                                                text = msg.text,
+                                                                color = Color.White,
+                                                                style = MaterialTheme.typography.bodyMedium
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .align(Alignment.End)
+                                                        .padding(top = 3.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = formatMessageClockTime(msg.createdAt),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontSize = 10.sp,
+                                                        color = if (isMine && !msg.deleted && !msg.hiddenByAdmin) Color.White.copy(alpha = 0.8f)
+                                                        else ZuppyBlueGray
+                                                    )
+                                                    if (isMine && !msg.deleted && !msg.hiddenByAdmin) {
+                                                        Icon(
+                                                            imageVector = if (msg.seen) Icons.Rounded.DoneAll else Icons.Rounded.Done,
+                                                            contentDescription = if (msg.seen) "Visualizada" else "Enviada",
+                                                            tint = if (msg.seen) ZuppyNeonBlue else Color.White.copy(alpha = 0.72f),
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1095,7 +1670,7 @@ private fun ChatConversationView(
         // Audio error feedback strip
         AnimatedVisibility(visible = audioError != null) {
             Surface(
-                color = ZuppyCoral.copy(alpha = 0.14f),
+                color = ZuppyPink.copy(alpha = 0.14f),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1105,11 +1680,11 @@ private fun ChatConversationView(
                     Text(
                         text = audioError.orEmpty(),
                         style = MaterialTheme.typography.labelSmall,
-                        color = ZuppyCoral,
+                        color = ZuppyPink,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = { audioError = null }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Fechar aviso", tint = ZuppyCoral)
+                        Icon(Icons.Rounded.Close, contentDescription = "Fechar aviso", tint = ZuppyPink)
                     }
                 }
             }
@@ -1119,7 +1694,8 @@ private fun ChatConversationView(
         AnimatedVisibility(visible = replyingTo != null && !isBlocked) {
             replyingTo?.let { rep ->
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    color = Color(0xFF131936),
+                    border = BorderStroke(0.5.dp, ZuppyCardBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1127,23 +1703,24 @@ private fun ChatConversationView(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, tint = ZuppyNeonBlue)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Respondendo a ${if (rep.senderId == myUid) "você mesmo" else thread.otherName(myUid)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = ZuppyNeonBlue
                             )
                             Text(
                                 text = previewTextForMessage(rep),
                                 style = MaterialTheme.typography.bodySmall,
+                                color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         IconButton(onClick = onClearReply) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Cancelar resposta")
+                            Icon(Icons.Rounded.Close, contentDescription = "Cancelar resposta", tint = ZuppyBlueGray)
                         }
                     }
                 }
@@ -1155,14 +1732,14 @@ private fun ChatConversationView(
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(Color(0xFF101530))
                     .padding(vertical = 8.dp, horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(listOf("🦊", "🔥", "❤️", "😂", "✨", "🎉", "🚀", "👏")) { sticker ->
+                items(listOf("🦊", "🔥", "💜", "😂", "✨", "🎉", "🚀", "👏", "💙", "😍")) { sticker ->
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = Color(0xFF192146),
                         modifier = Modifier
                             .size(48.dp)
                             .clickable {
@@ -1178,52 +1755,52 @@ private fun ChatConversationView(
             }
         }
 
-        // Blocked Banner OR Recording Bar OR Composer
+        // Blocked Banner OR Recording Bar OR Composer (flush at bottom above keyboard!)
+        HorizontalDivider(color = ZuppyCardBorder)
         if (isBlocked) {
             Surface(
-                color = ZuppyCoral.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, ZuppyCoral.copy(alpha = 0.4f)),
+                color = Color(0xFF1A142D),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Rounded.Block, contentDescription = null, tint = ZuppyCoral)
+                    Icon(Icons.Rounded.Block, contentDescription = null, tint = ZuppyPink)
                     Text(
                         text = "Você bloqueou @${thread.otherHandle(myUid)}. Desbloqueie para voltar a conversar.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = Color.White,
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = onToggleBlock, modifier = Modifier.testTag("chat_banner_unblock_button")) {
-                        Text("Desbloquear", color = ZuppyCoral, fontWeight = FontWeight.Bold)
+                        Text("Desbloquear", color = ZuppyPink, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         } else if (isRecording) {
-            Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
+            Surface(color = Color(0xFF0E132E)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Rounded.Mic, contentDescription = null, tint = ZuppyCoral)
+                    Icon(Icons.Rounded.Mic, contentDescription = null, tint = ZuppyPink)
                     Text(
                         text = "Gravando áudio... ${recordingSeconds}s / 30s",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = ZuppyCoral,
+                        color = ZuppyPink,
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = {
                         isRecording = false
                         voiceRecorder.stopAndDiscard()
                     }) {
-                        Text("Cancelar")
+                        Text("Cancelar", color = ZuppyBlueGray)
                     }
                     Button(
                         onClick = {
@@ -1233,35 +1810,62 @@ private fun ChatConversationView(
                                 .onFailure { audioError = it.message ?: "Erro ao enviar áudio." }
                         },
                         shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.testTag("chat_send_recorded_audio_button")
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ZuppyBrandBrush)
+                            .testTag("chat_send_recorded_audio_button")
                     ) {
-                        Text("Enviar")
+                        Text("Enviar", fontWeight = FontWeight.Bold)
                     }
                 }
             }
         } else {
-            Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
+            Surface(color = Color(0xFF0E132E)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    IconButton(onClick = {
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }) {
-                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Enviar foto", tint = ZuppyMint)
+                    IconButton(
+                        onClick = {
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Enviar foto", tint = ZuppyNeonBlue)
                     }
-                    IconButton(onClick = { showStickerTray = !showStickerTray }) {
-                        Icon(Icons.Rounded.EmojiEmotions, contentDescription = "Figurinhas", tint = ZuppyCoral)
+                    IconButton(
+                        onClick = { showStickerTray = !showStickerTray },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.EmojiEmotions,
+                            contentDescription = "Figurinhas e emojis",
+                            tint = if (showStickerTray) ZuppyPink else ZuppyViolet
+                        )
                     }
                     OutlinedTextField(
                         value = draft,
-                        onValueChange = { draft = it },
-                        placeholder = { Text("Mensagem...") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.weight(1f)
+                        onValueChange = { if (it.length <= 1000) draft = it },
+                        placeholder = { Text("Mensagem...", color = ZuppyBlueGray) },
+                        singleLine = false,
+                        maxLines = 4,
+                        shape = RoundedCornerShape(22.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ZuppyNeonBlue,
+                            unfocusedBorderColor = ZuppyCardBorder,
+                            focusedContainerColor = Color(0xFF141B3A),
+                            unfocusedContainerColor = Color(0xFF141B3A),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("chat_message_input")
                     )
                     if (draft.isBlank()) {
                         IconButton(
@@ -1281,7 +1885,9 @@ private fun ChatConversationView(
                                     audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 }
                             },
-                            modifier = Modifier.testTag("chat_record_audio_button")
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("chat_record_audio_button")
                         ) {
                             Icon(Icons.Rounded.Mic, contentDescription = "Gravar áudio", tint = ZuppyViolet)
                         }
@@ -1293,8 +1899,10 @@ private fun ChatConversationView(
                             },
                             modifier = Modifier
                                 .padding(start = 4.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .background(ZuppyBrandBrush)
+                                .testTag("chat_send_button")
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Rounded.Send,

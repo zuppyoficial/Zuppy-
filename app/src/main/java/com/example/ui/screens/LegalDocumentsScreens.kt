@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -27,14 +29,31 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DynamicFeed
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.FamilyRestroom
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MailOutline
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.PrivacyTip
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,6 +68,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +77,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -64,7 +87,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
@@ -77,34 +102,73 @@ import com.example.data.LegalAcceptance
 import com.example.data.LegalDocId
 import com.example.data.LegalDocument
 import com.example.data.LegalPolicyRules
+import com.example.data.UserProfile
+import com.example.data.VerificationBadgeType
+import com.example.ui.components.VerifiedBadge
+import com.example.ui.components.ZuppyAvatar
 import com.example.ui.theme.ZuppyAmber
 import com.example.ui.theme.ZuppyCoral
 import com.example.ui.theme.ZuppyMint
+import com.example.ui.theme.ZuppyNeonBlue
+import com.example.ui.theme.ZuppyPink
 import com.example.ui.theme.ZuppyStoryBrush
 import com.example.ui.theme.ZuppyViolet
+import com.example.ui.theme.ZuppyVioletSoft
 
 /**
- * Full-screen official reader for Termos de Uso and Política de Privacidade (LGPD).
- * Renders structured sections, highlights pending administrative fields, and shows real version metadata.
+ * Full-screen official reader for Termos de Uso, Política de Privacidade (LGPD),
+ * Diretrizes da Comunidade, and Política de Cookies.
  */
 @Composable
 fun LegalDocumentScreen(
     document: LegalDocument,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showPendingNotice: Boolean = false
 ) {
-    val isPrivacy = document.effectiveId == LegalDocId.PRIVACY_POLICY.id
-    val sections = remember(document.content) { splitDocumentIntoSections(document.content) }
+    val docId = document.effectiveId
+    val accent = when (docId) {
+        LegalDocId.PRIVACY_POLICY.id -> ZuppyNeonBlue
+        LegalDocId.COMMUNITY_GUIDELINES.id -> ZuppyVioletSoft
+        LegalDocId.COOKIES_POLICY.id -> ZuppyPink
+        else -> ZuppyNeonBlue
+    }
+    val headerIcon = when (docId) {
+        LegalDocId.PRIVACY_POLICY.id -> Icons.Rounded.PrivacyTip
+        LegalDocId.COMMUNITY_GUIDELINES.id -> Icons.Rounded.Gavel
+        LegalDocId.COOKIES_POLICY.id -> Icons.Rounded.Cookie
+        else -> Icons.Rounded.Description
+    }
+    val displayContent = remember(document.content, showPendingNotice) {
+        if (showPendingNotice) {
+            document.content
+        } else {
+            document.content.lines()
+                .filterNot { it.contains("[PENDENTE", ignoreCase = true) }
+                .joinToString("\n")
+                .replace(Regex("\n{3,}"), "\n\n")
+                .trim()
+        }
+    }
+    val sections = remember(displayContent) { splitDocumentIntoSections(displayContent) }
     val pendingNoticeCount = remember(document.content) {
         Regex("\\[PENDENTE:[^\\]]+\\]").findAll(document.content).count()
     }
+    val confirmedControllerName = document.controllerName.takeIf { DefaultLegalDocuments.isConfirmedPublicValue(it) }
+    val confirmedCnpj = document.controllerDocument.takeIf { DefaultLegalDocuments.isSafePublicCnpj(it) }
+    val confirmedAddress = document.controllerAddress.takeIf { DefaultLegalDocuments.isConfirmedPublicValue(it) }
+    val confirmedEmail = document.contactEmail.takeIf { DefaultLegalDocuments.isInstitutionalEmail(it) }
+    val confirmedDpo = document.dpoEmail.takeIf { DefaultLegalDocuments.isInstitutionalEmail(it) }
+    val hasConfirmedFooter = showPendingNotice || listOfNotNull(
+        confirmedControllerName, confirmedCnpj, confirmedAddress, confirmedEmail, confirmedDpo
+    ).isNotEmpty()
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        Surface(color = MaterialTheme.colorScheme.background, tonalElevation = 1.dp) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -119,19 +183,18 @@ fun LegalDocumentScreen(
                     )
                 }
                 Icon(
-                    imageVector = if (isPrivacy) Icons.Rounded.PrivacyTip else Icons.Rounded.Description,
+                    imageVector = headerIcon,
                     contentDescription = null,
-                    tint = if (isPrivacy) ZuppyMint else ZuppyCoral,
+                    tint = accent,
                     modifier = Modifier.size(22.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = document.title.ifBlank {
-                        if (isPrivacy) "Política de Privacidade" else "Termos de Uso"
-                    },
+                    text = document.title.ifBlank { LegalDocId.fromId(docId)?.defaultTitle ?: "Documento oficial" },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -141,14 +204,16 @@ fun LegalDocumentScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .navigationBarsPadding()
                 .testTag("legal_doc_content_list"),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "doc_meta") {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -161,12 +226,12 @@ fun LegalDocumentScreen(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = (if (isPrivacy) ZuppyMint else ZuppyCoral).copy(alpha = 0.16f)
+                                color = accent.copy(alpha = 0.16f)
                             ) {
                                 Text(
-                                    text = "Versão ${document.version} (#${document.versionNumber})",
+                                    text = "Versão ${document.version}",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (isPrivacy) ZuppyMint else ZuppyCoral,
+                                    color = accent,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
@@ -174,12 +239,12 @@ fun LegalDocumentScreen(
                             if (document.requiresReacceptance) {
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = ZuppyAmber.copy(alpha = 0.16f)
+                                    color = ZuppyViolet.copy(alpha = 0.18f)
                                 ) {
                                     Text(
                                         text = "Exige aceite",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = ZuppyAmber,
+                                        color = ZuppyVioletSoft,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
@@ -195,10 +260,12 @@ fun LegalDocumentScreen(
                             )
                         }
 
-                        val publishedText = if (document.publishedAt != null) {
-                            "Publicado em ${LegalPolicyRules.formatTimestampBr(document.publishedAt)}"
-                        } else {
-                            "Versão base do aplicativo · Aguardando confirmação institucional final"
+                        val publishedText = when {
+                            document.publishedAt != null ->
+                                "Atualizado em ${LegalPolicyRules.formatTimestampBr(document.publishedAt)}"
+                            document.updatedAt != null ->
+                                "Atualizado em ${LegalPolicyRules.formatTimestampBr(document.updatedAt)}"
+                            else -> "Documento oficial do aplicativo Zuppy"
                         }
                         Text(
                             text = publishedText,
@@ -206,15 +273,7 @@ fun LegalDocumentScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        if (document.changelog.isNotBlank()) {
-                            Text(
-                                text = "Alteração desta versão: ${document.changelog}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        if (pendingNoticeCount > 0) {
+                        if (showPendingNotice && pendingNoticeCount > 0) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = ZuppyAmber.copy(alpha = 0.14f),
@@ -232,7 +291,11 @@ fun LegalDocumentScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(
-                                        text = "Há $pendingNoticeCount campo(s) pendente(s) de preenchimento oficial (marcados como [PENDENTE: ...]). Nenhum dado empresarial ou e-mail foi inventado.",
+                                        text = if (pendingNoticeCount == 1) {
+                                            "Há 1 campo pendente de preenchimento oficial no painel administrativo."
+                                        } else {
+                                            "Há $pendingNoticeCount campos pendentes de preenchimento oficial no painel administrativo."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
@@ -245,10 +308,10 @@ fun LegalDocumentScreen(
 
             items(sections.withIndex().toList(), key = { "sec_${it.index}" }) { (_, section) ->
                 val (heading, body) = section
-                val hasPending = body.contains("[PENDENTE:")
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -260,62 +323,53 @@ fun LegalDocumentScreen(
                                 text = heading,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isPrivacy) ZuppyMint else ZuppyCoral
+                                color = accent
                             )
                         }
-                        Text(
-                            text = body,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        if (hasPending) {
+                        if (body.isNotBlank()) {
                             Text(
-                                text = "Atualize campos [PENDENTE: ...] em Painel Admin > Documentos e Políticas.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ZuppyAmber
+                                text = body,
+                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
                 }
             }
 
-            item(key = "doc_footer_controller") {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+            if (hasConfirmedFooter) {
+                item(key = "doc_footer_controller") {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "Identificação do Responsável",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Controlador: ${document.controllerName.ifBlank { DefaultLegalDocuments.PENDING_CONTROLLER_NAME }}",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Text(
-                            text = "Documento: ${document.controllerDocument.ifBlank { DefaultLegalDocuments.PENDING_CONTROLLER_DOCUMENT }}",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Text(
-                            text = "Endereço: ${document.controllerAddress.ifBlank { DefaultLegalDocuments.PENDING_CONTROLLER_ADDRESS }}",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Text(
-                            text = "Contato administrativo: ${document.contactEmail.ifBlank { DefaultLegalDocuments.REAL_PRINCIPAL_CONTACT }}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ZuppyMint
-                        )
-                        Text(
-                            text = "Encarregado (DPO): ${document.dpoEmail.ifBlank { DefaultLegalDocuments.PENDING_DPO_EMAIL }}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ZuppyAmber
-                        )
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Identificação do Responsável",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            (confirmedControllerName ?: if (showPendingNotice) document.controllerName else null)?.let {
+                                Text("Controlador: $it", style = MaterialTheme.typography.bodySmall)
+                            }
+                            (confirmedCnpj ?: if (showPendingNotice) document.controllerDocument else null)?.let {
+                                Text("CNPJ: $it", style = MaterialTheme.typography.bodySmall)
+                            }
+                            (confirmedAddress ?: if (showPendingNotice) document.controllerAddress else null)?.let {
+                                Text("Endereço: $it", style = MaterialTheme.typography.bodySmall)
+                            }
+                            (confirmedEmail ?: if (showPendingNotice) document.contactEmail else null)?.let {
+                                Text("Contato administrativo: $it", style = MaterialTheme.typography.bodySmall, color = ZuppyNeonBlue)
+                            }
+                            (confirmedDpo ?: if (showPendingNotice) document.dpoEmail else null)?.let {
+                                Text("Encarregado (DPO): $it", style = MaterialTheme.typography.bodySmall, color = ZuppyVioletSoft)
+                            }
+                        }
                     }
                 }
             }
@@ -352,25 +406,121 @@ private fun splitDocumentIntoSections(content: String): List<Pair<String, String
     return sections
 }
 
+private data class AboutFeatureSpec(
+    val icon: ImageVector,
+    val title: String,
+    val description: String,
+    val accent: Color
+)
+
+private val officialAboutFeatures = listOf(
+    AboutFeatureSpec(
+        icon = Icons.Rounded.DynamicFeed,
+        title = "Feed de publicações",
+        description = "Fotos, vídeos e momentos de quem você segue.",
+        accent = ZuppyNeonBlue
+    ),
+    AboutFeatureSpec(
+        icon = Icons.Rounded.AutoAwesome,
+        title = "Stories",
+        description = "Momentos rápidos do seu dia.",
+        accent = ZuppyPink
+    ),
+    AboutFeatureSpec(
+        icon = Icons.Rounded.PlayCircle,
+        title = "Zuppy Vídeos",
+        description = "Vídeos curtos para assistir, criar e compartilhar.",
+        accent = ZuppyVioletSoft
+    ),
+    AboutFeatureSpec(
+        icon = Icons.Rounded.Poll,
+        title = "Enquetes",
+        description = "Vote, opine e descubra o que a comunidade pensa.",
+        accent = ZuppyNeonBlue
+    ),
+    AboutFeatureSpec(
+        icon = Icons.AutoMirrored.Rounded.Chat,
+        title = "Mensagens privadas",
+        description = "Converse com amigos com praticidade.",
+        accent = ZuppyPink
+    ),
+    AboutFeatureSpec(
+        icon = Icons.Rounded.Favorite,
+        title = "Curtidas e comentários",
+        description = "Interaja com publicações e criadores.",
+        accent = ZuppyPink
+    ),
+    AboutFeatureSpec(
+        icon = Icons.Rounded.Group,
+        title = "Seguidores",
+        description = "Acompanhe pessoas e criadores favoritos.",
+        accent = ZuppyVioletSoft
+    ),
+    AboutFeatureSpec(
+        icon = Icons.Rounded.Explore,
+        title = "Explorar conteúdos",
+        description = "Descubra hashtags, criadores e publicações em alta.",
+        accent = ZuppyNeonBlue
+    ),
+    AboutFeatureSpec(
+        icon = Icons.Rounded.Person,
+        title = "Perfis personalizados",
+        description = "Foto, capa, destaques, QR Code e selo de autenticidade.",
+        accent = ZuppyVioletSoft
+    )
+)
+
 /**
- * Official institutional "Sobre o Zuppy" screen displaying logo, mascot, real version, features,
- * launch date, contact info, copyright, and shortcuts to legal docs.
+ * Launch-ready institutional "Sobre o Zuppy" screen ordered strictly into the 10 official sections.
+ * Never displays draft markers, [PENDENTE], personal emails, CPFs, or connected-account email.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AboutZuppyOfficialScreen(
     document: LegalDocument,
-    connectedEmail: String,
+    officialAccount: UserProfile? = null,
     onBack: () -> Unit,
     onOpenTerms: () -> Unit,
-    onOpenPrivacy: () -> Unit
+    onOpenPrivacy: () -> Unit,
+    onOpenGuidelines: () -> Unit = {},
+    onOpenCookies: () -> Unit = {},
+    onOpenPrivacySettings: () -> Unit = onOpenPrivacy,
+    onOpenSecurity: () -> Unit = {},
+    onOpenOfficialProfile: (String) -> Unit = {},
+    onOpenHelpCenter: () -> Unit = {},
+    onContactSupport: () -> Unit = {}
 ) {
+    val brandTitleGradient = remember {
+        Brush.linearGradient(colors = listOf(ZuppyNeonBlue, ZuppyViolet, ZuppyPink))
+    }
+    val ctaGradient = remember {
+        Brush.linearGradient(colors = listOf(ZuppyNeonBlue, ZuppyViolet))
+    }
+    val whatIsText = remember(document.content) {
+        if (DefaultLegalDocuments.isConfirmedPublicValue(document.content)) {
+            document.content.trim()
+        } else {
+            DefaultLegalDocuments.aboutZuppy.content
+        }
+    }
+    val launchDate = document.launchDate.takeIf { DefaultLegalDocuments.isConfirmedPublicValue(it) }
+    val lastUpdatedTimestamp = document.updatedAt ?: document.publishedAt
+    val controllerName = document.controllerName.takeIf { DefaultLegalDocuments.isConfirmedPublicValue(it) }
+    val companyCnpj = document.controllerDocument.takeIf { DefaultLegalDocuments.isSafePublicCnpj(it) }
+    val institutionalEmail = document.contactEmail.takeIf { DefaultLegalDocuments.isInstitutionalEmail(it) }
+    val dpoEmail = document.dpoEmail.takeIf { DefaultLegalDocuments.isInstitutionalEmail(it) }
+    val hasInstitutionalDetails = listOfNotNull(controllerName, companyCnpj, institutionalEmail, dpoEmail).isNotEmpty()
+    val copyrightLine = document.copyrightText
+        .takeIf { DefaultLegalDocuments.isConfirmedPublicValue(it) }
+        ?: "© Zuppy. Todos os direitos reservados."
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        Surface(color = MaterialTheme.colorScheme.background, tonalElevation = 1.dp) {
+        // Section 1 Top Bar: Back + Title "Sobre o Zuppy"
+        Surface(color = MaterialTheme.colorScheme.surface) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -378,136 +528,181 @@ fun AboutZuppyOfficialScreen(
                     .padding(horizontal = 4.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("about_back_button")) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("about_back_button")
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(R.string.cd_back)
+                        contentDescription = stringResource(R.string.cd_back),
+                        tint = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                Icon(Icons.Rounded.Info, null, tint = ZuppyViolet, modifier = Modifier.size(22.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Sobre o Zuppy", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Sobre o Zuppy",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .testTag("about_zuppy_list"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 44.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item(key = "about_hero") {
+            // 1. Cabeçalho da marca
+            item(key = "about_brand_header") {
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, ZuppyViolet.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier.padding(22.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        ZuppyNeonBlue.copy(alpha = 0.14f),
+                                        ZuppyViolet.copy(alpha = 0.12f),
+                                        ZuppyPink.copy(alpha = 0.08f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                            .padding(horizontal = 22.dp, vertical = 26.dp)
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(92.dp)
+                                    .clip(RoundedCornerShape(26.dp))
+                                    .background(brandTitleGradient)
+                                    .padding(3.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Image(
                                     painter = painterResource(R.drawable.zuppy_app_icon_1797739265111),
-                                    contentDescription = "Logotipo oficial do Zuppy",
+                                    contentDescription = "Logo oficial da Zuppy",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .size(68.dp)
-                                        .clip(RoundedCornerShape(18.dp))
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(23.dp))
                                 )
-                                Text("Logotipo", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(72.dp)
-                                        .clip(CircleShape)
-                                        .background(ZuppyStoryBrush)
-                                        .padding(3.dp)
-                                ) {
-                                    Image(
-                                        painter = painterResource(R.drawable.img_zuppy_mascot_1797739265829),
-                                        contentDescription = "Mascote oficial do Zuppy",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clip(CircleShape)
-                                    )
-                                }
-                                Text("Mascote", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-
-                        Text(
-                            text = document.appName.ifBlank { "Zuppy" },
-                            style = MaterialTheme.typography.headlineLarge.copy(
-                                brush = ZuppyStoryBrush,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = ZuppyMint.copy(alpha = 0.16f)
-                        ) {
                             Text(
-                                text = "Versão ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) · Doc v${document.version}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ZuppyMint,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                text = document.appName.ifBlank { "Zuppy" },
+                                style = MaterialTheme.typography.displaySmall.copy(
+                                    brush = brandTitleGradient,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = (-0.5).sp
+                                ),
+                                textAlign = TextAlign.Center
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = ZuppyViolet.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, ZuppyVioletSoft.copy(alpha = 0.35f))
+                            ) {
+                                Text(
+                                    text = "Conecte-se. Compartilhe. Viva o momento.",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
+                            }
+                            Text(
+                                text = "A rede social feita para você compartilhar momentos, descobrir conteúdos e conversar com quem importa.",
+                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
                             )
                         }
-                        Text(
-                            text = document.content.ifBlank { DefaultLegalDocuments.aboutZuppy.content },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
                     }
                 }
             }
 
-            item(key = "about_features") {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth()
+            // 2. O que é a Zuppy
+            item(key = "about_what_is") {
+                AboutSectionCard(
+                    title = "O que é a Zuppy",
+                    icon = Icons.Rounded.Info,
+                    accent = ZuppyNeonBlue
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Funcionalidades oficiais",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            DefaultLegalDocuments.appFeatures.forEach { feature ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    Text(
+                        text = whatIsText,
+                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            // 3. Funcionalidades oficiais (9 itens com ícone, nome e descrição curta)
+            item(key = "about_features") {
+                AboutSectionCard(
+                    title = "Funcionalidades oficiais",
+                    subtitle = "Tudo o que você precisa para se conectar e criar no Zuppy",
+                    icon = Icons.Rounded.AutoAwesome,
+                    accent = ZuppyVioletSoft
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        officialAboutFeatures.forEach { feature ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(feature.accent.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            Icons.Rounded.CheckCircle,
+                                            imageVector = feature.icon,
                                             contentDescription = null,
-                                            tint = ZuppyMint,
-                                            modifier = Modifier.size(15.dp)
+                                            tint = feature.accent,
+                                            modifier = Modifier.size(21.dp)
                                         )
-                                        Text(feature, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = feature.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = feature.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
                             }
@@ -516,51 +711,338 @@ fun AboutZuppyOfficialScreen(
                 }
             }
 
-            item(key = "about_info") {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth()
+            // 4. Segurança, privacidade e comunidade
+            item(key = "about_safety") {
+                AboutSectionCard(
+                    title = "Segurança, privacidade e comunidade",
+                    icon = Icons.Rounded.Shield,
+                    accent = ZuppyPink
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
+                    Text(
+                        text = "A Zuppy valoriza segurança, privacidade, respeito e boa convivência. Nossa plataforma oferece recursos para proteger sua experiência todos os dias.",
+                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AboutSafetyPoint(Icons.Rounded.PrivacyTip, "Controle de privacidade para conta, publicações e mensagens.")
+                        AboutSafetyPoint(Icons.Rounded.Flag, "Denúncias e moderação ativa para analisar comportamentos inadequados.")
+                        AboutSafetyPoint(Icons.Rounded.VerifiedUser, "Proteção de contas jovens e ambiente voltado ao respeito.")
+                        AboutSafetyPoint(Icons.Rounded.FamilyRestroom, "Supervisão familiar quando aplicável.")
+                        AboutSafetyPoint(Icons.Rounded.Security, "Compromisso firme contra abuso, spam e conteúdo prejudicial.")
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Informações institucionais", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        AboutQuickLinkChip(
+                            label = "Diretrizes da Comunidade",
+                            accent = ZuppyVioletSoft,
+                            onClick = onOpenGuidelines,
+                            testTag = "about_safety_guidelines_button"
+                        )
+                        AboutQuickLinkChip(
+                            label = "Privacidade",
+                            accent = ZuppyNeonBlue,
+                            onClick = onOpenPrivacySettings,
+                            testTag = "about_safety_privacy_button"
+                        )
+                        AboutQuickLinkChip(
+                            label = "Segurança",
+                            accent = ZuppyPink,
+                            onClick = onOpenSecurity,
+                            testTag = "about_safety_security_button"
+                        )
+                    }
+                }
+            }
+
+            // 5. Conta oficial e canais
+            item(key = "about_official_account") {
+                AboutSectionCard(
+                    title = "Conta oficial e canais",
+                    subtitle = "Perfil verificado oficial dentro do aplicativo",
+                    icon = Icons.Rounded.VerifiedUser,
+                    accent = ZuppyNeonBlue
+                ) {
+                    val officialUid = officialAccount?.let { it.uid.ifBlank { it.id } }.orEmpty()
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, ZuppyNeonBlue.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (officialAccount != null && officialAccount.avatarKey.isNotBlank()) {
+                                ZuppyAvatar(
+                                    avatarKey = officialAccount.avatarKey,
+                                    displayName = "Zuppy Oficial",
+                                    size = 52.dp,
+                                    showStoryRing = true
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(CircleShape)
+                                        .background(brandTitleGradient)
+                                        .padding(2.dp)
+                                ) {
+                                    Image(
+                                        painter = painterResource(R.drawable.img_zuppy_mascot_1797739265829),
+                                        contentDescription = "Avatar da conta Zuppy Oficial",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize().clip(CircleShape)
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "Zuppy Oficial",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    VerifiedBadge(badgeType = VerificationBadgeType.OFFICIAL, size = 16.dp)
+                                }
+                                Text(
+                                    text = "@zuppy",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ZuppyNeonBlue
+                                )
+                            }
+                            if (officialUid.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color.Transparent,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onOpenOfficialProfile(officialUid) }
+                                        .testTag("about_view_official_profile_button")
+                                ) {
+                                    Text(
+                                        text = "Ver perfil",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .background(ctaGradient)
+                                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (officialUid.isBlank()) {
+                        Text(
+                            text = "Novidades e comunicados oficiais também são publicados diretamente no Feed do aplicativo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // 6. Informações do aplicativo
+            item(key = "about_app_info") {
+                AboutSectionCard(
+                    title = "Informações do aplicativo",
+                    icon = Icons.Rounded.Info,
+                    accent = ZuppyVioletSoft
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         AboutInfoRow("Nome", document.appName.ifBlank { "Zuppy" })
-                        AboutInfoRow("Versão do app", "${BuildConfig.VERSION_NAME} (Android)")
-                        AboutInfoRow("Data de lançamento", document.launchDate.ifBlank { DefaultLegalDocuments.PENDING_LAUNCH_DATE })
-                        AboutInfoRow("Contato administrativo", document.contactEmail.ifBlank { DefaultLegalDocuments.REAL_PRINCIPAL_CONTACT })
-                        AboutInfoRow("Encarregado (DPO)", document.dpoEmail.ifBlank { DefaultLegalDocuments.PENDING_DPO_EMAIL })
-                        AboutInfoRow("Responsável legal", document.controllerName.ifBlank { DefaultLegalDocuments.PENDING_CONTROLLER_NAME })
-                        AboutInfoRow("Documento", document.controllerDocument.ifBlank { DefaultLegalDocuments.PENDING_CONTROLLER_DOCUMENT })
-                        AboutInfoRow("Direitos autorais", document.copyrightText.ifBlank { DefaultLegalDocuments.aboutZuppy.copyrightText })
-                        if (connectedEmail.isNotBlank()) {
-                            AboutInfoRow("Conta conectada", connectedEmail)
+                        AboutInfoRow("Versão do aplicativo", "${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
+                        AboutInfoRow("Plataforma", "Android")
+                        launchDate?.let {
+                            AboutInfoRow("Data de lançamento", it)
+                        }
+                        lastUpdatedTimestamp?.let { ts ->
+                            AboutInfoRow("Última atualização", LegalPolicyRules.formatTimestampBr(ts))
                         }
                     }
                 }
             }
 
-            item(key = "about_legal_links") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+            // 7. Informações institucionais e legais (somente dados oficiais confirmados)
+            item(key = "about_institutional") {
+                AboutSectionCard(
+                    title = "Informações institucionais e legais",
+                    icon = Icons.Rounded.Description,
+                    accent = ZuppyNeonBlue
                 ) {
-                    OutlinedButton(
-                        onClick = onOpenTerms,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f).height(48.dp)
-                    ) {
-                        Text("Termos de Uso", maxLines = 1)
+                    if (hasInstitutionalDetails) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            controllerName?.let { AboutInfoRow("Responsável legal", it) }
+                            companyCnpj?.let { AboutInfoRow("CNPJ", it) }
+                            institutionalEmail?.let { AboutInfoRow("Contato administrativo oficial", it) }
+                            dpoEmail?.let { AboutInfoRow("Encarregado de proteção de dados (DPO)", it) }
+                        }
+                    } else {
+                        Text(
+                            text = "Os dados institucionais e canais oficiais de contato serão exibidos nesta seção assim que forem confirmados e publicados pela equipe Zuppy.",
+                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    OutlinedButton(
-                        onClick = onOpenPrivacy,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f).height(48.dp)
-                    ) {
-                        Text("Privacidade", maxLines = 1)
+                }
+            }
+
+            // 8. Documentos oficiais
+            item(key = "about_official_docs") {
+                AboutSectionCard(
+                    title = "Documentos oficiais",
+                    subtitle = "Toque para ler o documento completo dentro do aplicativo",
+                    icon = Icons.Rounded.Description,
+                    accent = ZuppyPink
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AboutDocumentButton(
+                            icon = Icons.Rounded.Description,
+                            title = "Termos de Uso",
+                            subtitle = "Regras de utilização e responsabilidades na plataforma",
+                            accent = ZuppyNeonBlue,
+                            testTag = "about_doc_terms_button",
+                            onClick = onOpenTerms
+                        )
+                        AboutDocumentButton(
+                            icon = Icons.Rounded.PrivacyTip,
+                            title = "Política de Privacidade",
+                            subtitle = "Como seus dados são tratados conforme a LGPD",
+                            accent = ZuppyVioletSoft,
+                            testTag = "about_doc_privacy_button",
+                            onClick = onOpenPrivacy
+                        )
+                        AboutDocumentButton(
+                            icon = Icons.Rounded.Gavel,
+                            title = "Diretrizes da Comunidade",
+                            subtitle = "Princípios de respeito, segurança e boa convivência",
+                            accent = ZuppyPink,
+                            testTag = "about_doc_guidelines_button",
+                            onClick = onOpenGuidelines
+                        )
+                        AboutDocumentButton(
+                            icon = Icons.Rounded.Cookie,
+                            title = "Política de Cookies",
+                            subtitle = "Armazenamento local e transparência no aplicativo",
+                            accent = ZuppyNeonBlue,
+                            testTag = "about_doc_cookies_button",
+                            onClick = onOpenCookies
+                        )
                     }
+                }
+            }
+
+            // 9. Ajuda e suporte
+            item(key = "about_help_support") {
+                AboutSectionCard(
+                    title = "Ajuda e suporte",
+                    icon = Icons.Rounded.SupportAgent,
+                    accent = ZuppyNeonBlue
+                ) {
+                    Text(
+                        text = "Precisa de orientação com sua conta, segurança, denúncias ou uso do aplicativo? Nossa equipe está disponível para ajudar você.",
+                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.Transparent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(onClick = onContactSupport)
+                                .testTag("about_contact_support_button")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Brush.linearGradient(listOf(ZuppyPink, ZuppyViolet)))
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(Icons.Rounded.SupportAgent, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Falar com o suporte",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onOpenHelpCenter,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, ZuppyNeonBlue.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("about_help_center_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                                contentDescription = null,
+                                tint = ZuppyNeonBlue,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Central de Ajuda",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ZuppyNeonBlue
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 10. Rodapé
+            item(key = "about_footer") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                    Text(
+                        text = copyrightLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "Feito para conectar pessoas.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }
@@ -568,13 +1050,186 @@ fun AboutZuppyOfficialScreen(
 }
 
 @Composable
+private fun AboutSectionCard(
+    title: String,
+    icon: ImageVector,
+    accent: Color,
+    subtitle: String? = null,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun AboutSafetyPoint(icon: ImageVector, text: String) {
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = ZuppyNeonBlue,
+            modifier = Modifier.padding(top = 2.dp).size(18.dp)
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun AboutQuickLinkChip(
+    label: String,
+    accent: Color,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val shape = RoundedCornerShape(999.dp)
+    Surface(
+        shape = shape,
+        color = accent.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(shape)
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = accent,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+        )
+    }
+}
+
+@Composable
+private fun AboutDocumentButton(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    accent: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Surface(
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clip(shape)
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(accent.copy(alpha = 0.15f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun AboutInfoRow(label: String, value: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (value.contains("[PENDENTE:")) ZuppyAmber else MaterialTheme.colorScheme.onSurface
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface
         )
     }
 }
