@@ -1,0 +1,8 @@
+"$schema" = "https://open-api.netlify.com/netlify.schema.json"
+
+# Static HTML/CSS/JS with no package manager or bundler. The build stages the
+# same bundle as .github/workflows/deploy-web.yml: web-app/ at the root and
+# official-site/ under /official-site/. The Android app is not built here.
+[build]
+  command = "rm -rf _site && mkdir -p _site/official-site && cp -r web-app/* _site/ && cp -r official-site/* _site/official-site/"
+  publish = "_site"
