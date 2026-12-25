@@ -61,7 +61,8 @@ import kotlinx.coroutines.launch
 fun PollsDebatesScreen(
     viewModel: ZuppyViewModel,
     onOpenCreatePoll: () -> Unit,
-    onOpenProfile: (String) -> Unit
+    onOpenProfile: (String) -> Unit,
+    onOpenHashtag: ((String) -> Unit)? = null
 ) {
     val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
@@ -250,6 +251,7 @@ fun PollsDebatesScreen(
                                 myUid = viewModel.currentUserId,
                                 allUsers = users,
                                 onOpenMention = onOpenProfile,
+                                onOpenHashtag = onOpenHashtag,
                                 canPromote = canIPromote && post.authorId == viewModel.currentUserId,
                                 pollVotes = pollVotes,
                                 onVotePoll = { idx -> viewModel.voteOnPoll(post.id, idx) },
@@ -278,6 +280,15 @@ fun PollsDebatesScreen(
             commentsFlow = remember(post.id) { viewModel.observePostComments(post.id) },
             currentUid = viewModel.currentUserId,
             verifiedBadgeMap = verifiedBadgeMap,
+            allUsers = users,
+            onOpenProfile = { targetId ->
+                commentingPost = null
+                onOpenProfile(targetId)
+            },
+            onOpenHashtag = { tag ->
+                commentingPost = null
+                onOpenHashtag?.invoke(tag)
+            },
             onDismiss = { commentingPost = null },
             onSend = { text -> viewModel.addPostComment(post, text) },
             onToggleLikeComment = { comment -> viewModel.toggleCommentLike(post.id, comment) },

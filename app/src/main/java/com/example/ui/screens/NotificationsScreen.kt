@@ -70,14 +70,24 @@ import com.example.ui.theme.ZuppyViolet
 fun NotificationsScreen(
     viewModel: ZuppyViewModel,
     onOpenProfile: (String) -> Unit = {},
+    onOpenPost: (String) -> Unit = {},
+    onOpenStory: (String) -> Unit = {},
     onOpenMessageNotification: (AppNotification) -> Unit = {}
 ) {
     val state by viewModel.notificationsState.collectAsStateWithLifecycle()
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
     val followsState by viewModel.followsState.collectAsStateWithLifecycle()
+    val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
+    val storiesState by viewModel.storiesState.collectAsStateWithLifecycle()
     val notifications = (state as? UiState.Success)?.data.orEmpty()
     val allUsers = (usersState as? UiState.Success)?.data.orEmpty()
     val follows = (followsState as? UiState.Success)?.data.orEmpty()
+    val knownPostIds = remember(postsState) {
+        (postsState as? UiState.Success)?.data.orEmpty().map { it.id }.toSet()
+    }
+    val knownStoryIds = remember(storiesState) {
+        (storiesState as? UiState.Success)?.data.orEmpty().map { it.id }.toSet()
+    }
     val verifiedBadgeMap = remember(allUsers) {
         com.example.data.buildVerifiedBadgeMap(allUsers)
     }
@@ -250,13 +260,22 @@ fun NotificationsScreen(
                     color = if (!notif.read) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
                     onClick = {
                         if (!notif.read) viewModel.markNotificationRead(notif.id)
-                        if (notif.type == "MESSAGE") {
-                            onOpenMessageNotification(notif)
-                        } else if (notif.actorId.isNotBlank()) {
-                            onOpenProfile(notif.actorId)
+                        when {
+                            notif.type == "MESSAGE" -> onOpenMessageNotification(notif)
+                            notif.type == "STORY_MENTION" && notif.targetId.isNotBlank() && notif.targetId in knownStoryIds ->
+                                onOpenStory(notif.targetId)
+                            notif.type in setOf("LIKE", "COMMENT", "REPLY", "TAG") &&
+                                notif.targetId.isNotBlank() &&
+                                notif.targetId in knownPostIds ->
+                                onOpenPost(notif.targetId)
+                            notif.type == "TAG" &&
+                                notif.targetId.isNotBlank() &&
+                                allUsers.any { it.uid.ifBlank { it.id } == notif.targetId } ->
+                                onOpenProfile(notif.targetId)
+                            notif.actorId.isNotBlank() -> onOpenProfile(notif.actorId)
                         }
                     },
-                    enabled = notif.type == "MESSAGE" || notif.actorId.isNotBlank()
+                    enabled = notif.type == "MESSAGE" || notif.actorId.isNotBlank() || notif.targetId.isNotBlank()
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),

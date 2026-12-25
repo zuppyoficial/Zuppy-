@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -124,16 +125,36 @@ fun ZuppyMediaImage(
     contentScale: ContentScale = ContentScale.Crop
 ) {
     val drawableRes = ZuppyMediaCatalog.drawableForKey(mediaKey)
-    val model: Any = drawableRes ?: mediaKey.ifBlank { R.drawable.img_cover_banner_1797739278034 }
     val mediaPlaceholder = remember { ColorPainter(Color(0xFF151C3B)) }
-    AsyncImage(
-        model = model,
-        contentDescription = contentDescription,
-        modifier = modifier,
-        contentScale = contentScale,
-        error = mediaPlaceholder,
-        placeholder = mediaPlaceholder
-    )
+    if (drawableRes == null && mediaKey.startsWith("data:image/")) {
+        val cached = remember(mediaKey) { com.example.util.MediaCompressor.getCachedDataUrlBitmap(mediaKey) }
+        val imageBitmap by androidx.compose.runtime.produceState(initialValue = cached, key1 = mediaKey) {
+            if (value == null) {
+                value = com.example.util.MediaCompressor.decodeDataUrlBitmap(mediaKey)
+            }
+        }
+        val bmp = imageBitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = contentDescription,
+                modifier = modifier,
+                contentScale = contentScale
+            )
+        } else {
+            Box(modifier = modifier.background(Color(0xFF151C3B)))
+        }
+    } else {
+        val model: Any = drawableRes ?: mediaKey.ifBlank { R.drawable.img_cover_banner_1797739278034 }
+        AsyncImage(
+            model = model,
+            contentDescription = contentDescription,
+            modifier = modifier,
+            contentScale = contentScale,
+            error = mediaPlaceholder,
+            placeholder = mediaPlaceholder
+        )
+    }
 }
 
 @Composable

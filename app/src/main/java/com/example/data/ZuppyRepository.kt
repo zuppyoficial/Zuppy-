@@ -209,7 +209,8 @@ class ZuppyRepository(
         val trimmedBio = bio.trim().take(240)
         val newMentions = extractMentions(trimmedBio).filter { it !in oldMentions }
         val normalizedHandle = if (safeHandle.length < 2) "${safeHandle}z" else safeHandle
-        val normalizedAvatar = avatarKey.take(500).ifBlank { "mascot" }
+        val normalizedAvatar = com.example.util.MediaCompressor.sanitizeMediaKey(avatarKey, 220_000, "mascot")
+        val normalizedCover = com.example.util.MediaCompressor.sanitizeMediaKey(coverKey, 220_000, "cover")
         db.collection("users").document(uid).update(
             mapOf(
                 "displayName" to safeName,
@@ -217,7 +218,7 @@ class ZuppyRepository(
                 "bio" to trimmedBio,
                 "bioLink" to normalizedLink,
                 "avatarKey" to normalizedAvatar,
-                "coverKey" to coverKey.take(500).ifBlank { "cover" },
+                "coverKey" to normalizedCover,
                 "privateAccount" to privateAccount,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -430,7 +431,7 @@ class ZuppyRepository(
                 "authorId" to uid,
                 "authorName" to author.displayName.take(60).ifBlank { "Criador Zuppy" },
                 "authorHandle" to author.handle.take(30).ifBlank { "zuppy" },
-                "authorAvatarKey" to author.avatarKey.take(500),
+                "authorAvatarKey" to com.example.util.MediaCompressor.sanitizeMediaKey(author.avatarKey, 220_000, ""),
                 "caption" to caption.trim().take(1000),
                 "hashtags" to hashtags,
                 "taggedUsers" to tagged,
@@ -688,7 +689,7 @@ class ZuppyRepository(
                     "authorId" to uid,
                     "authorName" to author.displayName.take(60),
                     "authorHandle" to author.handle.take(30),
-                    "authorAvatarKey" to author.avatarKey.take(500),
+                    "authorAvatarKey" to com.example.util.MediaCompressor.sanitizeMediaKey(author.avatarKey, 220_000, ""),
                     "text" to cleanText,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
@@ -703,6 +704,18 @@ class ZuppyRepository(
                     type = "COMMENT",
                     message = "${author.displayName} comentou: \"${cleanText.take(40)}\"",
                     targetId = post.id
+                )
+            }
+            val commentMentions = extractMentions(cleanText)
+            if (commentMentions.isNotEmpty()) {
+                val senderHandle = author.handle.trim().ifBlank { "zuppy" }
+                notifyMentionedUsers(
+                    handles = commentMentions,
+                    actor = author,
+                    message = "@$senderHandle mencionou você em um comentário.",
+                    targetId = post.id,
+                    type = "TAG",
+                    excludeUids = setOf(post.authorId)
                 )
             }
             // Track comment inside owner's settings for "Sua atividade"
@@ -856,8 +869,8 @@ class ZuppyRepository(
             "authorId" to uid,
             "authorName" to author.displayName.take(60),
             "authorHandle" to author.handle.take(30),
-            "authorAvatarKey" to author.avatarKey.take(500),
-            "mediaKey" to mediaKey.take(500).ifBlank { "rooftop" },
+            "authorAvatarKey" to com.example.util.MediaCompressor.sanitizeMediaKey(author.avatarKey, 220_000, ""),
+            "mediaKey" to com.example.util.MediaCompressor.sanitizeMediaKey(mediaKey, 250_000, "rooftop"),
             "caption" to caption.trim().take(240),
             "highlightTitle" to highlightTitle.trim().take(40),
             "permanentHighlight" to permanentHighlight,
@@ -865,7 +878,19 @@ class ZuppyRepository(
             "expiresAt" to expires,
             "createdAt" to FieldValue.serverTimestamp()
         )
-        db.collection("stories").document().set(payload).await()
+        val storyRef = db.collection("stories").document()
+        storyRef.set(payload).await()
+        val storyMentions = extractMentions(caption)
+        if (storyMentions.isNotEmpty()) {
+            val senderHandle = author.handle.trim().ifBlank { "zuppy" }
+            notifyMentionedUsers(
+                handles = storyMentions,
+                actor = author,
+                message = "@$senderHandle mencionou você em um story.",
+                targetId = storyRef.id,
+                type = "STORY_MENTION"
+            )
+        }
     }
 
     suspend fun recordStoryView(story: Story, viewer: UserProfile, reactionEmoji: String = ""): Result<Unit> =
@@ -938,13 +963,12 @@ class ZuppyRepository(
         musicArtist: String
     ): Result<Unit> = runCatchingMutation(OperationType.CREATE, "reels") {
         val uid = requireUserId()
-        db.collection("reels").document().set(
-            mapOf(
+        val reelPayload = mapOf(
                 "authorId" to uid,
                 "authorName" to author.displayName.take(60),
                 "authorHandle" to author.handle.take(30),
-                "authorAvatarKey" to author.avatarKey.take(500),
-                "mediaKey" to mediaKey.take(500).ifBlank { "studio" },
+                "authorAvatarKey" to com.example.util.MediaCompressor.sanitizeMediaKey(author.avatarKey, 220_000, ""),
+                "mediaKey" to com.example.util.MediaCompressor.sanitizeMediaKey(mediaKey, 250_000, "studio"),
                 "caption" to caption.trim().take(500),
                 "musicTitle" to musicTitle.trim().take(80).ifBlank { "Neon Vibes" },
                 "musicArtist" to musicArtist.trim().take(80).ifBlank { "Zuppy Audio" },
@@ -954,7 +978,19 @@ class ZuppyRepository(
                 "sharesCount" to 0L,
                 "createdAt" to FieldValue.serverTimestamp()
             )
-        ).await()
+        val reelRef = db.collection("reels").document()
+        reelRef.set(reelPayload).await()
+        val reelMentions = extractMentions(caption)
+        if (reelMentions.isNotEmpty()) {
+            val senderHandle = author.handle.trim().ifBlank { "zuppy" }
+            notifyMentionedUsers(
+                handles = reelMentions,
+                actor = author,
+                message = "@$senderHandle mencionou você em um Reel.",
+                targetId = reelRef.id,
+                type = "TAG"
+            )
+        }
     }
 
     suspend fun deleteReel(reelId: String): Result<Unit> =
@@ -1018,7 +1054,7 @@ class ZuppyRepository(
                     "authorId" to uid,
                     "authorName" to author.displayName.take(60),
                     "authorHandle" to author.handle.take(30),
-                    "authorAvatarKey" to author.avatarKey.take(500),
+                    "authorAvatarKey" to com.example.util.MediaCompressor.sanitizeMediaKey(author.avatarKey, 220_000, ""),
                     "text" to cleanText,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
@@ -1033,6 +1069,18 @@ class ZuppyRepository(
                     type = "COMMENT",
                     message = "${author.displayName} comentou no seu Reel",
                     targetId = reel.id
+                )
+            }
+            val reelCommentMentions = extractMentions(cleanText)
+            if (reelCommentMentions.isNotEmpty()) {
+                val senderHandle = author.handle.trim().ifBlank { "zuppy" }
+                notifyMentionedUsers(
+                    handles = reelCommentMentions,
+                    actor = author,
+                    message = "@$senderHandle mencionou você em um comentário de Reel.",
+                    targetId = reel.id,
+                    type = "TAG",
+                    excludeUids = setOf(reel.authorId)
                 )
             }
         }
@@ -1157,7 +1205,7 @@ class ZuppyRepository(
             "createdAt" to FieldValue.serverTimestamp()
         )
         if (text.isNotBlank()) msgPayload["text"] = text.trim().take(1000)
-        if (mediaKey.isNotBlank()) msgPayload["mediaKey"] = mediaKey.take(500)
+        if (mediaKey.isNotBlank()) msgPayload["mediaKey"] = com.example.util.MediaCompressor.sanitizeMediaKey(mediaKey, 220_000, "")
         if (audioDataUrl.isNotBlank() && audioDataUrl.length <= 200_000) {
             msgPayload["audioDataUrl"] = audioDataUrl
         }
@@ -1291,7 +1339,7 @@ class ZuppyRepository(
                     "actorId" to uid,
                     "actorName" to actor.displayName.take(60).ifBlank { "Zuppy" },
                     "actorHandle" to actor.handle.take(30).ifBlank { "zuppy" },
-                    "actorAvatarKey" to actor.avatarKey.take(500),
+                    "actorAvatarKey" to com.example.util.MediaCompressor.sanitizeMediaKey(actor.avatarKey, 220_000, ""),
                     "type" to type,
                     "message" to message.take(200),
                     "targetId" to targetId.take(128),
@@ -1310,7 +1358,9 @@ class ZuppyRepository(
         handles: List<String>,
         actor: UserProfile,
         message: String,
-        targetId: String
+        targetId: String,
+        type: String = "TAG",
+        excludeUids: Set<String> = emptySet()
     ) {
         val currentUid = auth.currentUser?.uid ?: return
         val notifiedUids = mutableSetOf<String>()
@@ -1326,11 +1376,15 @@ class ZuppyRepository(
                         .await()
                     matches.documents.forEach { doc ->
                         val recipientId = doc.id
-                        if (recipientId.isNotBlank() && recipientId != currentUid && notifiedUids.add(recipientId)) {
+                        if (recipientId.isNotBlank() &&
+                            recipientId != currentUid &&
+                            recipientId !in excludeUids &&
+                            notifiedUids.add(recipientId)
+                        ) {
                             sendNotification(
                                 recipientId = recipientId,
                                 actor = actor,
-                                type = "TAG",
+                                type = type,
                                 message = message.take(200),
                                 targetId = targetId
                             )
@@ -2436,7 +2490,7 @@ class ZuppyRepository(
             "userId" to uid,
             "displayName" to author.displayName.trim().take(60).ifBlank { "Criador Zuppy" },
             "handle" to cleanHandle,
-            "avatarKey" to author.avatarKey.take(500),
+            "avatarKey" to com.example.util.MediaCompressor.sanitizeMediaKey(author.avatarKey, 220_000, ""),
             "fullName" to fullName.trim().take(80),
             "badgeType" to safeBadge,
             "category" to safeCategory,

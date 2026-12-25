@@ -1,7 +1,12 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,6 +72,7 @@ import com.example.data.Story
 import com.example.data.UiState
 import com.example.data.formatRelativeTime
 import com.example.ui.ZuppyViewModel
+import com.example.ui.components.MentionableText
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
 import com.example.ui.components.ZuppyMediaImage
@@ -82,40 +88,65 @@ private const val STORY_DURATION_MS = 8_000f
 fun StoryViewerDialog(
     story: Story,
     viewModel: ZuppyViewModel,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onOpenProfile: ((String) -> Unit)? = null,
+    onOpenHashtag: ((String) -> Unit)? = null
 ) {
     val storiesState by viewModel.storiesState.collectAsStateWithLifecycle()
-    val authorStories = remember(storiesState, story.id, story.authorId, story.permanentHighlight, story.highlightTitle) {
+    val usersState by viewModel.usersState.collectAsStateWithLifecycle()
+    val allUsers = (usersState as? UiState.Success)?.data.orEmpty()
+
+    val authorGroups = remember(storiesState, story.id, story.authorId, story.permanentHighlight, story.highlightTitle) {
         val loaded = (storiesState as? UiState.Success)?.data.orEmpty()
-        val matching = loaded.filter { candidate ->
-            candidate.authorId == story.authorId &&
-                candidate.permanentHighlight == story.permanentHighlight &&
-                (!story.permanentHighlight || candidate.highlightTitle == story.highlightTitle)
-        }.sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
-        when {
-            matching.isEmpty() -> listOf(story)
-            matching.any { it.id == story.id } -> matching
-            else -> matching + story
+        if (story.permanentHighlight) {
+            val matching = loaded.filter { candidate ->
+                candidate.authorId == story.authorId &&
+                    candidate.permanentHighlight &&
+                    candidate.highlightTitle == story.highlightTitle
+            }.sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+            listOf(
+                when {
+                    matching.isEmpty() -> listOf(story)
+                    matching.any { it.id == story.id } -> matching
+                    else -> matching + story
+                }
+            )
+        } else {
+            val active = loaded.filter { !it.permanentHighlight }
+                .let { list -> if (list.any { it.id == story.id }) list else list + story }
+            val grouped = active
+                .groupBy { it.authorId }
+                .mapValues { (_, list) -> list.sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE } }
+            val orderedAuthors = grouped.entries
+                .sortedWith(
+                    compareByDescending<Map.Entry<String, List<Story>>> { it.key == story.authorId }
+                        .thenByDescending { it.value.maxOfOrNull { s -> s.createdAt?.seconds ?: 0L } ?: 0L }
+                )
+            orderedAuthors.map { it.value }.ifEmpty { listOf(listOf(story)) }
         }
     }
 
     var currentStoryId by remember(story.id) { mutableStateOf(story.id) }
+    val currentAuthorIndex = authorGroups.indexOfFirst { group ->
+        group.any { it.id == currentStoryId }
+    }.takeIf { it >= 0 } ?: 0
+    val authorStories = authorGroups.getOrNull(currentAuthorIndex) ?: listOf(story)
     val currentIndex = authorStories.indexOfFirst { it.id == currentStoryId }.takeIf { it >= 0 } ?: 0
     val currentStory = authorStories.getOrNull(currentIndex) ?: story
 
     val views by remember(currentStory.id) { viewModel.observeStoryViews(currentStory.id) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val usersState by viewModel.usersState.collectAsStateWithLifecycle()
-    val authorBadge = (usersState as? UiState.Success)?.data
-        ?.firstOrNull { it.uid == currentStory.authorId }?.activeBadgeType()
+    val authorBadge = allUsers.firstOrNull { it.uid == currentStory.authorId }?.activeBadgeType()
     val isOwnStory = currentStory.authorId == viewModel.currentUserId
 
     var progress by remember(currentStory.id) { mutableFloatStateOf(0f) }
     var isHolding by remember { mutableStateOf(false) }
-    var replyText by remember { mutableStateOf("") }
+    var replyText by remember(currentStory.id) { mutableStateOf("") }
     var showViewersSheet by remember { mutableStateOf(false) }
     var showHighlightDialog by remember(currentStory.id) { mutableStateOf(false) }
 
+    val latestAuthorGroups by rememberUpdatedState(authorGroups)
+    val latestAuthorIndex by rememberUpdatedState(currentAuthorIndex)
     val latestAuthorStories by rememberUpdatedState(authorStories)
     val latestCurrentIndex by rememberUpdatedState(currentIndex)
     val latestOnDismiss by rememberUpdatedState(onDismiss)
@@ -140,24 +171,42 @@ fun StoryViewerDialog(
         }
         val storiesList = latestAuthorStories
         val idx = latestCurrentIndex
-        if (idx < storiesList.lastIndex) {
-            currentStoryId = storiesList[idx + 1].id
-        } else {
-            latestOnDismiss()
+        val groups = latestAuthorGroups
+        val aIdx = latestAuthorIndex
+        when {
+            idx < storiesList.lastIndex -> currentStoryId = storiesList[idx + 1].id
+            aIdx < groups.lastIndex -> currentStoryId = groups[aIdx + 1].first().id
+            else -> latestOnDismiss()
         }
     }
 
     val goPrevious: () -> Unit = {
-        if (currentIndex > 0) {
-            currentStoryId = authorStories[currentIndex - 1].id
+        when {
+            currentIndex > 0 -> currentStoryId = authorStories[currentIndex - 1].id
+            currentAuthorIndex > 0 -> currentStoryId = authorGroups[currentAuthorIndex - 1].last().id
+            else -> progress = 0f
+        }
+    }
+
+    val goNext: () -> Unit = {
+        when {
+            currentIndex < authorStories.lastIndex -> currentStoryId = authorStories[currentIndex + 1].id
+            currentAuthorIndex < authorGroups.lastIndex -> currentStoryId = authorGroups[currentAuthorIndex + 1].first().id
+            else -> onDismiss()
+        }
+    }
+
+    val goPreviousAuthor: () -> Unit = {
+        if (currentAuthorIndex > 0) {
+            currentStoryId = authorGroups[currentAuthorIndex - 1].first().id
         } else {
             progress = 0f
         }
     }
 
-    val goNext: () -> Unit = {
-        if (currentIndex < authorStories.lastIndex) {
-            currentStoryId = authorStories[currentIndex + 1].id
+    val goNextAuthor: () -> Unit = {
+        if (currentAuthorIndex < authorGroups.lastIndex) {
+            currentStoryId = authorGroups[currentAuthorIndex + 1].first().id
         } else {
             onDismiss()
         }
@@ -172,11 +221,18 @@ fun StoryViewerDialog(
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            ZuppyMediaImage(
-                mediaKey = currentStory.mediaKey,
-                contentDescription = currentStory.caption,
+            AnimatedContent(
+                targetState = currentStory,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "story_transition",
                 modifier = Modifier.fillMaxSize()
-            )
+            ) { displayedStory ->
+                ZuppyMediaImage(
+                    mediaKey = displayedStory.mediaKey,
+                    contentDescription = displayedStory.caption,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -191,12 +247,36 @@ fun StoryViewerDialog(
                     )
             )
 
-            // Tap left/right to navigate between stories; hold to pause progress
+            // Tap left/right to navigate between stories; swipe left/right to switch authors; hold to pause
             var wasLongHold by remember { mutableStateOf(false) }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(currentStory.id, authorStories.size) {
+                    .pointerInput(currentStory.id, authorGroups.size) {
+                        var totalDragX = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                totalDragX = 0f
+                                isHolding = true
+                            },
+                            onDragCancel = {
+                                totalDragX = 0f
+                                isHolding = false
+                            },
+                            onDragEnd = {
+                                isHolding = false
+                                when {
+                                    totalDragX <= -90f -> goNextAuthor()
+                                    totalDragX >= 90f -> goPreviousAuthor()
+                                }
+                                totalDragX = 0f
+                            },
+                            onHorizontalDrag = { _, dragAmount ->
+                                totalDragX += dragAmount
+                            }
+                        )
+                    }
+                    .pointerInput(currentStory.id, authorStories.size, authorGroups.size) {
                         detectTapGestures(
                             onPress = {
                                 val downAt = System.currentTimeMillis()
@@ -302,8 +382,21 @@ fun StoryViewerDialog(
                             color = Color.Black.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(14.dp)
                         ) {
-                            Text(
+                            MentionableText(
                                 text = currentStory.caption,
+                                users = allUsers,
+                                onOpenProfile = { uid ->
+                                    if (onOpenProfile != null) {
+                                        onDismiss()
+                                        onOpenProfile(uid)
+                                    }
+                                },
+                                onOpenHashtag = onOpenHashtag?.let { openTag ->
+                                    { tag ->
+                                        onDismiss()
+                                        openTag(tag)
+                                    }
+                                },
                                 color = Color.White,
                                 style = MaterialTheme.typography.bodyLarge,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)

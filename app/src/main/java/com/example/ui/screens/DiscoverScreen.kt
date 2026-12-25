@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -90,11 +91,21 @@ fun DiscoverScreen(
     val followsState by viewModel.followsState.collectAsStateWithLifecycle()
     val privateInfoState by viewModel.privateInfoState.collectAsStateWithLifecycle()
     val userSettingsState by viewModel.userSettingsState.collectAsStateWithLifecycle()
+    val pendingHashtag by viewModel.discoverHashtagFilter.collectAsStateWithLifecycle()
 
     var query by remember { mutableStateOf("") }
     var filterTab by remember { mutableIntStateOf(0) } // 0=Tudo, 1=Usuários, 2=#Hashtags, 3=Publicações, 4=Fotos, 5=Carrossel, 6=Enquetes
     var onlyVerified by remember { mutableStateOf(false) }
     var selectedPost by remember { mutableStateOf<Post?>(null) }
+
+    LaunchedEffect(pendingHashtag) {
+        val tag = pendingHashtag
+        if (!tag.isNullOrBlank()) {
+            query = "#$tag"
+            filterTab = 3
+            viewModel.consumeDiscoverHashtagFilter()
+        }
+    }
 
     val rawUsers = (usersState as? UiState.Success)?.data.orEmpty()
     val users = remember(rawUsers) {

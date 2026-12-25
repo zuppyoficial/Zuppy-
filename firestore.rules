@@ -97,8 +97,8 @@ service cloud.firestore {
         && data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 30
         && isOptionalString(data, 'bio', 240)
         && isOptionalString(data, 'bioLink', 200)
-        && isOptionalString(data, 'avatarKey', 500)
-        && isOptionalString(data, 'coverKey', 500)
+        && isOptionalString(data, 'avatarKey', 220000)
+        && isOptionalString(data, 'coverKey', 220000)
         && data.privateAccount is bool
         && data.verified is bool
         && (!('badgeType' in data) || data.badgeType == null || data.badgeType in ['NONE', 'VERIFIED', 'CREATOR', 'OFFICIAL'])
@@ -140,7 +140,7 @@ service cloud.firestore {
       return data.authorId is string && data.authorId.size() <= 128
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
         && data.authorHandle is string && data.authorHandle.size() >= 2 && data.authorHandle.size() <= 30
-        && isOptionalString(data, 'authorAvatarKey', 500)
+        && isOptionalString(data, 'authorAvatarKey', 220000)
         && isOptionalString(data, 'caption', 1000)
         && (!( 'hashtags' in data) || isBoundedStringList(data, 'hashtags', 15))
         && (!( 'taggedUsers' in data) || isBoundedStringList(data, 'taggedUsers', 15))
@@ -197,7 +197,7 @@ service cloud.firestore {
       return data.authorId is string && data.authorId.size() <= 128
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
         && data.authorHandle is string && data.authorHandle.size() >= 2 && data.authorHandle.size() <= 30
-        && isOptionalString(data, 'authorAvatarKey', 500)
+        && isOptionalString(data, 'authorAvatarKey', 220000)
         && data.text is string && data.text.size() >= 1 && data.text.size() <= 500
         && (!('likeUsers' in data) || (data.likeUsers is map && data.likeUsers.size() <= 200))
         && (!('reactionUsers' in data) || (data.reactionUsers is map && data.reactionUsers.size() <= 200))
@@ -208,8 +208,8 @@ service cloud.firestore {
       return data.authorId is string && data.authorId.size() <= 128
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
         && data.authorHandle is string && data.authorHandle.size() >= 2 && data.authorHandle.size() <= 30
-        && isOptionalString(data, 'authorAvatarKey', 500)
-        && data.mediaKey is string && data.mediaKey.size() >= 1 && data.mediaKey.size() <= 500
+        && isOptionalString(data, 'authorAvatarKey', 220000)
+        && data.mediaKey is string && data.mediaKey.size() >= 1 && data.mediaKey.size() <= 250000
         && isOptionalString(data, 'caption', 240)
         && isOptionalString(data, 'highlightTitle', 40)
         && data.permanentHighlight is bool
@@ -230,8 +230,8 @@ service cloud.firestore {
       return data.authorId is string && data.authorId.size() <= 128
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
         && data.authorHandle is string && data.authorHandle.size() >= 2 && data.authorHandle.size() <= 30
-        && isOptionalString(data, 'authorAvatarKey', 500)
-        && data.mediaKey is string && data.mediaKey.size() >= 1 && data.mediaKey.size() <= 500
+        && isOptionalString(data, 'authorAvatarKey', 220000)
+        && data.mediaKey is string && data.mediaKey.size() >= 1 && data.mediaKey.size() <= 250000
         && isOptionalString(data, 'caption', 500)
         && data.musicTitle is string && data.musicTitle.size() >= 1 && data.musicTitle.size() <= 80
         && data.musicArtist is string && data.musicArtist.size() >= 1 && data.musicArtist.size() <= 80
@@ -248,11 +248,11 @@ service cloud.firestore {
         && data.userAId is string && data.userAId.size() <= 128
         && data.userAName is string && data.userAName.size() >= 1 && data.userAName.size() <= 60
         && isOptionalString(data, 'userAHandle', 30)
-        && isOptionalString(data, 'userAAvatarKey', 500)
+        && isOptionalString(data, 'userAAvatarKey', 220000)
         && data.userBId is string && data.userBId.size() <= 128
         && data.userBName is string && data.userBName.size() >= 1 && data.userBName.size() <= 60
         && isOptionalString(data, 'userBHandle', 30)
-        && isOptionalString(data, 'userBAvatarKey', 500)
+        && isOptionalString(data, 'userBAvatarKey', 220000)
         && data.lastMessageText is string && data.lastMessageText.size() <= 400
         && data.lastMessageType in ['TEXT', 'PHOTO', 'AUDIO', 'STICKER', 'POST_SHARE']
         && data.lastSenderId is string && data.lastSenderId.size() <= 128
@@ -266,7 +266,7 @@ service cloud.firestore {
         && data.participantIds[0] is string && data.participantIds[1] is string
         && data.senderId is string && data.senderId.size() <= 128
         && isOptionalString(data, 'text', 1000)
-        && isOptionalString(data, 'mediaKey', 500)
+        && isOptionalString(data, 'mediaKey', 220000)
         && isOptionalString(data, 'audioDataUrl', 200000)
         && isOptionalString(data, 'replyToMessageId', 128)
         && isOptionalString(data, 'replyToText', 200)
@@ -288,7 +288,7 @@ service cloud.firestore {
         && data.actorId is string && data.actorId.size() <= 128
         && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 60
         && data.actorHandle is string && data.actorHandle.size() >= 2 && data.actorHandle.size() <= 30
-        && isOptionalString(data, 'actorAvatarKey', 500)
+        && isOptionalString(data, 'actorAvatarKey', 220000)
         && data.type in ['FOLLOW', 'LIKE', 'COMMENT', 'REPLY', 'TAG', 'MESSAGE', 'STORY_MENTION', 'MODERATION']
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 200
         && isOptionalString(data, 'targetId', 128)
@@ -327,7 +327,7 @@ service cloud.firestore {
       return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
         && isOptionalString(data, 'email', 120)
-        && isOptionalString(data, 'avatarKey', 500)
+        && isOptionalString(data, 'avatarKey', 220000)
         && data.role in ['SUPER_ADMIN', 'ADMIN', 'MODERATOR']
         && (!('status' in data) || data.status in ['ACTIVE', 'SUSPENDED'])
         && (!('permissions' in data) || isBoundedStringList(data, 'permissions', 20))
@@ -354,7 +354,7 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
         && data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 30
-        && isOptionalString(data, 'avatarKey', 500)
+        && isOptionalString(data, 'avatarKey', 220000)
         && isOptionalString(data, 'fullName', 80)
         && (!('badgeType' in data) || data.badgeType in ['VERIFIED', 'CREATOR', 'OFFICIAL'])
         && data.category in ['CRIADOR', 'MARCA', 'ARTISTA', 'IMPRENSA', 'COMUNIDADE', 'ORGANIZACAO', 'FIGURA_PUBLICA']

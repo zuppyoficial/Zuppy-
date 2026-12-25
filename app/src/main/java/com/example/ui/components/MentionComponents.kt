@@ -46,6 +46,7 @@ import java.util.Locale
 private val ACTIVE_MENTION_REGEX = Regex("(?:^|\\s)@([A-Za-z0-9_.]*)$")
 private val TOKEN_HIGHLIGHT_REGEX = Regex("(@[A-Za-z0-9_.]+|#[A-Za-z0-9_À-ÿ]+)")
 private const val MENTION_TAG = "MENTION"
+private const val HASHTAG_TAG = "HASHTAG"
 
 /**
  * Returns the trailing @mention query (without the '@') when the user is currently
@@ -84,6 +85,7 @@ fun MentionableText(
     color: Color = MaterialTheme.colorScheme.onSurface,
     leadingAuthorHandle: String? = null,
     leadingAuthorUid: String? = null,
+    onOpenHashtag: ((String) -> Unit)? = null,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip
 ) {
@@ -129,13 +131,23 @@ fun MentionableText(
                 }
                 val rawToken = match.value
                 if (rawToken.startsWith("#")) {
+                    val cleanTag = rawToken.drop(1).trimEnd('.')
+                    val tagStart = length
                     withStyle(
                         SpanStyle(
                             color = ZuppyNeonBlue,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = if (onOpenHashtag != null) FontWeight.Bold else FontWeight.SemiBold
                         )
                     ) {
                         append(rawToken)
+                    }
+                    if (onOpenHashtag != null && cleanTag.isNotEmpty()) {
+                        addStringAnnotation(
+                            tag = HASHTAG_TAG,
+                            annotation = cleanTag.lowercase(Locale.ROOT),
+                            start = tagStart,
+                            end = length
+                        )
                     }
                     cursor = end
                 } else {
@@ -184,7 +196,8 @@ fun MentionableText(
 
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     val hasAnnotations = remember(annotated) {
-        annotated.getStringAnnotations(MENTION_TAG, 0, annotated.length).isNotEmpty()
+        annotated.getStringAnnotations(MENTION_TAG, 0, annotated.length).isNotEmpty() ||
+            annotated.getStringAnnotations(HASHTAG_TAG, 0, annotated.length).isNotEmpty()
     }
 
     Text(
@@ -195,13 +208,19 @@ fun MentionableText(
         overflow = overflow,
         onTextLayout = { textLayoutResult = it },
         modifier = if (hasAnnotations) {
-            modifier.pointerInput(annotated) {
+            modifier.pointerInput(annotated, onOpenHashtag) {
                 detectTapGestures { tapOffset ->
                     val layout = textLayoutResult ?: return@detectTapGestures
                     val charOffset = layout.getOffsetForPosition(tapOffset)
-                    annotated.getStringAnnotations(MENTION_TAG, charOffset, charOffset)
-                        .firstOrNull()
-                        ?.let { annotation -> onOpenProfile(annotation.item) }
+                    val mentionHit = annotated.getStringAnnotations(MENTION_TAG, charOffset, charOffset).firstOrNull()
+                    if (mentionHit != null) {
+                        onOpenProfile(mentionHit.item)
+                        return@detectTapGestures
+                    }
+                    val hashtagHit = annotated.getStringAnnotations(HASHTAG_TAG, charOffset, charOffset).firstOrNull()
+                    if (hashtagHit != null) {
+                        onOpenHashtag?.invoke(hashtagHit.item)
+                    }
                 }
             }
         } else {

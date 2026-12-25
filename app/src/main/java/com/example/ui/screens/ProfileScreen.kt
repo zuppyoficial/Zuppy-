@@ -140,6 +140,8 @@ import com.example.ui.theme.ZuppyPink
 import com.example.ui.theme.ZuppyStoryBrush
 import com.example.ui.theme.ZuppyViolet
 import com.example.ui.theme.ZuppyVioletSoft
+import com.example.util.MediaCompressor
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1050,6 +1052,11 @@ fun ProfileScreen(
             commentsFlow = remember(post.id) { viewModel.observePostComments(post.id) },
             currentUid = viewModel.currentUser.uid,
             verifiedBadgeMap = verifiedBadgeMap,
+            allUsers = users,
+            onOpenProfile = { targetId ->
+                commentingPostId = null
+                onOpenProfile(targetId)
+            },
             onDismiss = { commentingPostId = null },
             onSend = { text -> viewModel.addPostComment(post, text) },
             onReportComment = { comment, reason ->
@@ -1380,6 +1387,8 @@ private fun EditProfileSheet(
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, String, String, Boolean) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var name by remember(profile.uid) { mutableStateOf(profile.displayName) }
     var handle by remember(profile.uid) { mutableStateOf(profile.handle) }
     var bio by remember(profile.uid) { mutableStateOf(profile.bio) }
@@ -1388,6 +1397,7 @@ private fun EditProfileSheet(
     var avatarKey by remember(profile.uid) { mutableStateOf(profile.avatarKey) }
     var coverKey by remember(profile.uid) { mutableStateOf(profile.coverKey) }
     var privateAccount by remember(profile.uid) { mutableStateOf(profile.privateAccount) }
+    var isSavingMedia by remember(profile.uid) { mutableStateOf(false) }
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) avatarKey = uri.toString()
@@ -1495,6 +1505,7 @@ private fun EditProfileSheet(
                 Switch(checked = privateAccount, onCheckedChange = { privateAccount = it })
             }
             Button(
+                enabled = !isSavingMedia,
                 onClick = {
                     val trimmed = bioLink.trim()
                     val candidate = when {
@@ -1508,14 +1519,30 @@ private fun EditProfileSheet(
                     } else if (candidate.length > 200) {
                         bioLinkError = "O link deve ter no máximo 200 caracteres."
                     } else {
-                        onSave(name, handle, bio, candidate, avatarKey, coverKey, privateAccount)
+                        isSavingMedia = true
+                        scope.launch {
+                            val finalAvatar = MediaCompressor.ensureCloudMediaKey(
+                                context = context,
+                                rawKey = avatarKey,
+                                maxDim = MediaCompressor.MAX_AVATAR_DIM,
+                                maxChars = MediaCompressor.MAX_AVATAR_CHARS
+                            ) ?: profile.avatarKey
+                            val finalCover = MediaCompressor.ensureCloudMediaKey(
+                                context = context,
+                                rawKey = coverKey,
+                                maxDim = MediaCompressor.MAX_COVER_DIM,
+                                maxChars = MediaCompressor.MAX_COVER_CHARS
+                            ) ?: profile.coverKey
+                            isSavingMedia = false
+                            onSave(name, handle, bio, candidate, finalAvatar, finalCover, privateAccount)
+                        }
                     }
                 },
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
-            ) { Text("Salvar alterações") }
+            ) { Text(if (isSavingMedia) "Enviando imagens..." else "Salvar alterações") }
         }
     }
 }
@@ -1527,6 +1554,9 @@ private fun BannerPickerSheet(
     onDismiss: () -> Unit,
     onSelectBanner: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isUploadingBanner by remember { mutableStateOf(false) }
     val bannerPresets = remember {
         ZuppyMediaCatalog.presetChoices.filter { (key, _) ->
             key in setOf("cover", "rooftop", "studio")
@@ -1535,8 +1565,22 @@ private fun BannerPickerSheet(
     val bannerPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
-        if (uri != null) {
-            onSelectBanner(uri.toString())
+        if (uri != null && !isUploadingBanner) {
+            isUploadingBanner = true
+            scope.launch {
+                val uploaded = MediaCompressor.compressUriToDataUrl(
+                    context = context,
+                    uri = uri,
+                    maxDim = MediaCompressor.MAX_COVER_DIM,
+                    maxChars = MediaCompressor.MAX_COVER_CHARS
+                )
+                isUploadingBanner = false
+                if (uploaded != null) {
+                    onSelectBanner(uploaded)
+                } else {
+                    Toast.makeText(context, "Não foi possível preparar a imagem do banner.", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 

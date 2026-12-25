@@ -77,10 +77,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -118,6 +122,8 @@ import com.example.data.buildVerifiedBadgeMap
 import com.example.ui.components.BadgeMeaningDialog
 import androidx.compose.material.icons.rounded.Insights
 import com.example.ui.components.CreatorInsightsSheet
+import com.example.ui.components.FloatingHeartOverlay
+import com.example.ui.components.HeartBurstEvent
 import com.example.ui.components.MentionSuggestionsRow
 import com.example.ui.components.MentionableText
 import com.example.ui.components.PromotePostDialog
@@ -146,7 +152,8 @@ fun FeedScreen(
     onOpenCreateStory: () -> Unit,
     onOpenCreateMode: (Int) -> Unit = { onOpenCreateStory() },
     onOpenStory: (Story) -> Unit,
-    onOpenProfile: (String) -> Unit
+    onOpenProfile: (String) -> Unit,
+    onOpenHashtagInDiscover: ((String) -> Unit)? = null
 ) {
     val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
     val announcementsState by viewModel.announcementsState.collectAsStateWithLifecycle()
@@ -155,6 +162,7 @@ fun FeedScreen(
     val followsState by viewModel.followsState.collectAsStateWithLifecycle()
     val privateInfoState by viewModel.privateInfoState.collectAsStateWithLifecycle()
     val likedPostIds by viewModel.likedPostIds.collectAsStateWithLifecycle()
+    val activeHashtagFilter by viewModel.activeHashtagFilter.collectAsStateWithLifecycle()
 
     val users = (usersState as? UiState.Success)?.data.orEmpty()
     val follows = (followsState as? UiState.Success)?.data.orEmpty()
@@ -402,6 +410,55 @@ fun FeedScreen(
             }
         }
 
+        if (!activeHashtagFilter.isNullOrBlank()) {
+            val activeTag = activeHashtagFilter!!
+            item(key = "feed_active_hashtag_chip") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ZuppyNeonBlue.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, ZuppyNeonBlue.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("feed_active_hashtag_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Filtrando por #$activeTag",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ZuppyNeonBlue,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (onOpenHashtagInDiscover != null) {
+                            TextButton(onClick = { onOpenHashtagInDiscover(activeTag) }) {
+                                Text("Explorar", color = ZuppyVioletSoft)
+                            }
+                        }
+                        IconButton(
+                            onClick = { viewModel.setFeedHashtagFilter(null) },
+                            modifier = Modifier.testTag("clear_feed_hashtag_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Limpar filtro de hashtag",
+                                tint = ZuppyNeonBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         when (val state = postsState) {
             is UiState.Loading -> {
                 item(key = "loading") {
@@ -429,10 +486,19 @@ fun FeedScreen(
 
             is UiState.Success -> {
                 val basePosts = state.data.filter { it.authorId !in blockedIds }
-                val visiblePosts = if (feedTab == 1) {
+                val tabPosts = if (feedTab == 1) {
                     basePosts.filter { it.authorId in followingIds || it.authorId == myUid }
                 } else {
                     basePosts.sortedByDescending { it.isActivelyPromoted() }
+                }
+                val visiblePosts = if (!activeHashtagFilter.isNullOrBlank()) {
+                    val needle = activeHashtagFilter!!.lowercase()
+                    tabPosts.filter { post ->
+                        post.hashtags.any { it.trim().removePrefix("#").equals(needle, ignoreCase = true) } ||
+                            post.caption.contains("#$needle", ignoreCase = true)
+                    }
+                } else {
+                    tabPosts
                 }
                 if (visiblePosts.isEmpty()) {
                     item(key = "empty_feed") {
@@ -508,6 +574,7 @@ fun FeedScreen(
                                 myUid = viewModel.currentUserId,
                                 allUsers = users,
                                 onOpenMention = onOpenProfile,
+                                onOpenHashtag = { tag -> viewModel.setFeedHashtagFilter(tag) },
                                 canPromote = canIPromote && post.authorId == viewModel.currentUserId,
                                 pollVotes = pollVotes,
                                 onVotePoll = { idx -> viewModel.voteOnPoll(post.id, idx) },
@@ -559,6 +626,15 @@ fun FeedScreen(
             commentsFlow = remember(post.id) { viewModel.observePostComments(post.id) },
             currentUid = viewModel.currentUser.uid,
             verifiedBadgeMap = verifiedBadgeMap,
+            allUsers = users,
+            onOpenProfile = { targetId ->
+                commentingPost = null
+                onOpenProfile(targetId)
+            },
+            onOpenHashtag = { tag ->
+                commentingPost = null
+                viewModel.setFeedHashtagFilter(tag)
+            },
             onDismiss = { commentingPost = null },
             onSend = { text -> viewModel.addPostComment(post, text) },
             onToggleLikeComment = { comment -> viewModel.toggleCommentLike(post.id, comment) },
@@ -797,6 +873,7 @@ fun PostCard(
     myUid: String = "",
     allUsers: List<UserProfile> = emptyList(),
     onOpenMention: ((String) -> Unit)? = null,
+    onOpenHashtag: ((String) -> Unit)? = null,
     canPromote: Boolean = false,
     pollVotes: List<PollVote> = emptyList(),
     onVotePoll: (Int) -> Unit = {},
@@ -814,18 +891,13 @@ fun PostCard(
     onReport: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    var showHeartBurst by remember { mutableStateOf(false) }
+    val heartBursts = remember { mutableStateListOf<HeartBurstEvent>() }
+    var nextHeartId by remember { mutableLongStateOf(0L) }
+    val haptic = LocalHapticFeedback.current
     val isPromoted = post.isActivelyPromoted()
     val promoAccent = ZuppyVioletSoft
     val cardShape = RoundedCornerShape(22.dp)
     val relativeTime = formatRelativeTime(post.createdAt)
-
-    LaunchedEffect(showHeartBurst) {
-        if (showHeartBurst) {
-            delay(700L)
-            showHeartBurst = false
-        }
-    }
 
     Surface(
         modifier = Modifier
@@ -1048,8 +1120,15 @@ fun PostCard(
                     .clip(RoundedCornerShape(18.dp))
                     .pointerInput(post.id, isLiked) {
                         detectTapGestures(
-                            onDoubleTap = {
-                                showHeartBurst = true
+                            onDoubleTap = { tapOffset ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                nextHeartId += 1L
+                                heartBursts.add(
+                                    HeartBurstEvent(
+                                        id = nextHeartId,
+                                        origin = tapOffset
+                                    )
+                                )
                                 if (!isLiked) onLike()
                             }
                         )
@@ -1083,20 +1162,14 @@ fun PostCard(
                     }
                 }
 
-                // Double-tap heart animation
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showHeartBurst,
-                    enter = scaleIn(spring(dampingRatio = 0.5f)) + fadeIn(),
-                    exit = scaleOut() + fadeOut(),
-                    modifier = Modifier.align(Alignment.Center)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Favorite,
-                        contentDescription = null,
-                        tint = ZuppyCoral,
-                        modifier = Modifier.size(92.dp)
-                    )
-                }
+                // Floating double-tap heart burst anchored to the tap location
+                FloatingHeartOverlay(
+                    events = heartBursts,
+                    onEventFinished = { finishedId ->
+                        heartBursts.removeAll { it.id == finishedId }
+                    },
+                    modifier = Modifier.testTag("floating_heart_overlay_${post.id}")
+                )
             }
 
             // Carousel indicator dots
@@ -1193,6 +1266,7 @@ fun PostCard(
                     onOpenProfile = { uid -> onOpenMention?.invoke(uid) },
                     leadingAuthorHandle = post.authorHandle,
                     leadingAuthorUid = post.authorId,
+                    onOpenHashtag = onOpenHashtag,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 14.dp)
@@ -1315,6 +1389,9 @@ fun CommentsSheet(
     commentsFlow: kotlinx.coroutines.flow.Flow<List<com.example.data.Comment>>,
     currentUid: String = "",
     verifiedBadgeMap: Map<String, VerificationBadgeType> = emptyMap(),
+    allUsers: List<UserProfile> = emptyList(),
+    onOpenProfile: ((String) -> Unit)? = null,
+    onOpenHashtag: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSend: (String) -> Unit,
     onToggleLikeComment: ((com.example.data.Comment) -> Unit)? = null,
@@ -1459,37 +1536,45 @@ fun CommentsSheet(
                             ZuppyAvatar(
                                 avatarKey = c.authorAvatarKey,
                                 displayName = c.authorName,
-                                size = 30.dp
+                                size = 30.dp,
+                                onClick = onOpenProfile?.let { open -> { open(c.authorId) } }
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = buildAnnotatedString {
-                                        withStyle(
-                                            SpanStyle(
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = handleLabel,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = if (onOpenProfile != null) {
+                                            Modifier.clickable { onOpenProfile(c.authorId) }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    if (badge != null) {
+                                        Box(
+                                            modifier = Modifier.clickable {
+                                                inspectingBadge = badge to c.authorName
+                                            },
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            append(handleLabel)
+                                            VerifiedBadge(badgeType = badge, size = 12.dp)
                                         }
-                                        if (badge != null) {
-                                            append(" ")
-                                            appendInlineContent("badge", "[verificado]")
-                                        }
-                                        append(" ")
-                                        withStyle(
-                                            SpanStyle(
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.Normal,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        ) {
-                                            append(c.text)
-                                        }
-                                    },
-                                    inlineContent = inlineContentMap,
-                                    lineHeight = 18.sp
+                                    }
+                                }
+                                MentionableText(
+                                    text = c.text,
+                                    users = allUsers,
+                                    onOpenProfile = { uid -> onOpenProfile?.invoke(uid) },
+                                    onOpenHashtag = onOpenHashtag,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 18.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
 
                                 Row(
@@ -1716,6 +1801,19 @@ fun CommentsSheet(
                         }
                     }
                 }
+            }
+
+            val commentMentionQuery = remember(draft) { extractActiveMentionQuery(draft) }
+            if (commentMentionQuery != null && allUsers.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                MentionSuggestionsRow(
+                    query = commentMentionQuery,
+                    users = allUsers,
+                    currentUserId = currentUid,
+                    onSelect = { user ->
+                        draft = applyMentionSuggestion(draft, user.handle)
+                    }
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))

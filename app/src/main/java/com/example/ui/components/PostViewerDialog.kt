@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,10 +36,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,10 +75,14 @@ fun PostViewerDialog(
     onToggleSave: () -> Unit,
     onTogglePin: () -> Unit,
     allUsers: List<UserProfile> = emptyList(),
-    onOpenMention: ((String) -> Unit)? = null
+    onOpenMention: ((String) -> Unit)? = null,
+    onOpenHashtag: ((String) -> Unit)? = null
 ) {
     val mediaList = post.mediaKeys.ifEmpty { listOf("rooftop") }
     val pagerState = rememberPagerState(pageCount = { mediaList.size })
+    val heartBursts = remember { mutableStateListOf<HeartBurstEvent>() }
+    var nextHeartId by remember { mutableLongStateOf(0L) }
+    val haptic = LocalHapticFeedback.current
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -157,6 +170,21 @@ fun PostViewerDialog(
                         .fillMaxWidth()
                         .aspectRatio(1f)
                         .background(Color.Black)
+                        .pointerInput(post.id, isLiked) {
+                            detectTapGestures(
+                                onDoubleTap = { tapOffset ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    nextHeartId += 1L
+                                    heartBursts.add(
+                                        HeartBurstEvent(
+                                            id = nextHeartId,
+                                            origin = tapOffset
+                                        )
+                                    )
+                                    if (!isLiked) onToggleLike()
+                                }
+                            )
+                        }
                 ) {
                     HorizontalPager(
                         state = pagerState,
@@ -184,6 +212,14 @@ fun PostViewerDialog(
                             )
                         }
                     }
+
+                    FloatingHeartOverlay(
+                        events = heartBursts,
+                        onEventFinished = { finishedId ->
+                            heartBursts.removeAll { it.id == finishedId }
+                        },
+                        modifier = Modifier.testTag("post_viewer_heart_overlay_${post.id}")
+                    )
                 }
 
                 // Actions row
@@ -278,6 +314,7 @@ fun PostViewerDialog(
                         text = post.caption,
                         users = allUsers,
                         onOpenProfile = { uid -> onOpenMention?.invoke(uid) },
+                        onOpenHashtag = onOpenHashtag,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)

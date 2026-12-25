@@ -153,6 +153,28 @@ class ZuppyViewModel(
     private val trackedPromoViews = mutableSetOf<String>()
     val selectedProfileUid: StateFlow<String?> = _selectedProfileUid.asStateFlow()
 
+    private val _activeHashtagFilter = MutableStateFlow<String?>(null)
+    val activeHashtagFilter: StateFlow<String?> = _activeHashtagFilter.asStateFlow()
+
+    private val _discoverHashtagFilter = MutableStateFlow<String?>(null)
+    val discoverHashtagFilter: StateFlow<String?> = _discoverHashtagFilter.asStateFlow()
+
+    fun setFeedHashtagFilter(tag: String?) {
+        val clean = tag?.trim()?.removePrefix("#")?.lowercase().orEmpty()
+        _activeHashtagFilter.value = clean.ifBlank { null }
+    }
+
+    fun openHashtagInDiscover(tag: String) {
+        val clean = tag.trim().removePrefix("#").lowercase()
+        if (clean.isNotBlank()) {
+            _discoverHashtagFilter.value = clean
+        }
+    }
+
+    fun consumeDiscoverHashtagFilter() {
+        _discoverHashtagFilter.value = null
+    }
+
     val usersState: StateFlow<UiState<List<UserProfile>>> =
         repository.observeUsers(currentUserId).toUiState("users")
 

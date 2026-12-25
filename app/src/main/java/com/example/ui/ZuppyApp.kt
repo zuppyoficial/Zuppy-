@@ -119,10 +119,12 @@ import com.example.data.UiState
 import com.example.data.ZuppyRepository
 import com.example.data.isCurrentlyOnline
 import com.example.ui.components.AccountSwitcherSheet
+import com.example.ui.components.PostViewerDialog
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
 import com.example.ui.components.ZuppyWordmark
 import com.example.ui.components.rememberPresenceNowMs
+import com.example.data.buildVerifiedBadgeMap
 import com.example.data.normalizeUsernameHandle
 import com.example.ui.screens.AccountRestrictedScreen
 import com.example.ui.screens.AdminScreen
@@ -130,6 +132,8 @@ import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.LegalDocumentScreen
 import com.example.ui.screens.LegalReacceptanceDialog
 import com.example.ui.screens.BrandIconPickerSheet
+import com.example.ui.screens.CommentsSheet
+import com.example.ui.screens.CommentsSheet
 import com.example.ui.screens.CreateContentSheet
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.FeedScreen
@@ -365,6 +369,8 @@ private fun ZuppyAuthenticatedShell(
     var showCreateSheet by remember { mutableStateOf(false) }
     var createMode by remember { mutableIntStateOf(0) }
     var viewingStory by remember { mutableStateOf<Story?>(null) }
+    var viewingNotificationPostId by remember { mutableStateOf<String?>(null) }
+    var commentingNotificationPostId by remember { mutableStateOf<String?>(null) }
     var showAccountSwitcher by remember { mutableStateOf(false) }
     var isSwitchingAccount by remember { mutableStateOf(false) }
     var switchAccountError by remember { mutableStateOf<String?>(null) }
@@ -1226,6 +1232,16 @@ private fun ZuppyAuthenticatedShell(
                                     showNotifications = false
                                     vm.selectProfile(uid)
                                 },
+                                onOpenPost = { postId ->
+                                    viewingNotificationPostId = postId
+                                },
+                                onOpenStory = { storyId ->
+                                    val stories = (vm.storiesState.value as? UiState.Success)?.data.orEmpty()
+                                    stories.firstOrNull { it.id == storyId }?.let { matched ->
+                                        showNotifications = false
+                                        viewingStory = matched
+                                    }
+                                },
                                 onOpenMessageNotification = { notif ->
                                     showNotifications = false
                                     if (notif.actorHandle == "suportezuppy" || notif.message.startsWith("Suporte Zuppy:")) {
@@ -1276,7 +1292,11 @@ private fun ZuppyAuthenticatedShell(
                                         showCreateSheet = true
                                     },
                                     onOpenStory = { viewingStory = it },
-                                    onOpenProfile = { uid -> vm.selectProfile(uid) }
+                                    onOpenProfile = { uid -> vm.selectProfile(uid) },
+                                    onOpenHashtagInDiscover = { tag ->
+                                        vm.openHashtagInDiscover(tag)
+                                        currentTab = ZuppyDest.DISCOVER
+                                    }
                                 )
                                 ZuppyDest.DISCOVER -> DiscoverScreen(
                                     viewModel = vm,
@@ -1288,7 +1308,11 @@ private fun ZuppyAuthenticatedShell(
                                         createMode = 3
                                         showCreateSheet = true
                                     },
-                                    onOpenProfile = { uid -> vm.selectProfile(uid) }
+                                    onOpenProfile = { uid -> vm.selectProfile(uid) },
+                                    onOpenHashtag = { tag ->
+                                        vm.openHashtagInDiscover(tag)
+                                        currentTab = ZuppyDest.DISCOVER
+                                    }
                                 )
                                 ZuppyDest.MESSAGES -> MessagesScreen(
                                     viewModel = vm,
@@ -1340,8 +1364,79 @@ private fun ZuppyAuthenticatedShell(
         StoryViewerDialog(
             story = story,
             viewModel = vm,
-            onDismiss = { viewingStory = null }
+            onDismiss = { viewingStory = null },
+            onOpenProfile = { uid -> vm.selectProfile(uid) },
+            onOpenHashtag = { tag ->
+                vm.openHashtagInDiscover(tag)
+                currentTab = ZuppyDest.DISCOVER
+            }
         )
+    }
+
+    val notificationPostsState by vm.feedPostsState.collectAsStateWithLifecycle()
+    val notificationPrivateState by vm.privateInfoState.collectAsStateWithLifecycle()
+    val notificationLikedIds by vm.likedPostIds.collectAsStateWithLifecycle()
+    val notificationUsersState by vm.usersState.collectAsStateWithLifecycle()
+    val notificationUsers = (notificationUsersState as? UiState.Success)?.data.orEmpty()
+    val notificationBadgeMap = remember(notificationUsers) { buildVerifiedBadgeMap(notificationUsers) }
+    val notificationPosts = (notificationPostsState as? UiState.Success)?.data.orEmpty()
+    val notificationSavedIds = (notificationPrivateState as? UiState.Success)?.data?.savedPostIds.orEmpty()
+
+    viewingNotificationPostId?.let { targetPostId ->
+        notificationPosts.firstOrNull { it.id == targetPostId }?.let { post ->
+            val isSaved = post.id in notificationSavedIds
+            PostViewerDialog(
+                post = post,
+                authorBadge = notificationBadgeMap[post.authorId],
+                isOwnPost = post.authorId == vm.currentUserId,
+                isLiked = post.id in notificationLikedIds,
+                isSaved = isSaved,
+                allUsers = notificationUsers,
+                onDismiss = { viewingNotificationPostId = null },
+                onToggleLike = { vm.toggleLikePost(post) },
+                onOpenComments = { commentingNotificationPostId = post.id },
+                onToggleSave = { vm.toggleSavePost(post.id, isSaved) },
+                onTogglePin = { vm.togglePostPinned(post) },
+                onOpenMention = { mentionedUid ->
+                    viewingNotificationPostId = null
+                    showNotifications = false
+                    vm.selectProfile(mentionedUid)
+                },
+                onOpenHashtag = { tag ->
+                    viewingNotificationPostId = null
+                    showNotifications = false
+                    vm.openHashtagInDiscover(tag)
+                    currentTab = ZuppyDest.DISCOVER
+                }
+            )
+        } ?: run { viewingNotificationPostId = null }
+    }
+
+    commentingNotificationPostId?.let { targetPostId ->
+        notificationPosts.firstOrNull { it.id == targetPostId }?.let { post ->
+            CommentsSheet(
+                title = "Comentários (${post.commentsCount})",
+                commentsFlow = remember(post.id) { vm.observePostComments(post.id) },
+                currentUid = vm.currentUserId,
+                verifiedBadgeMap = notificationBadgeMap,
+                allUsers = notificationUsers,
+                onOpenProfile = { uid ->
+                    commentingNotificationPostId = null
+                    viewingNotificationPostId = null
+                    showNotifications = false
+                    vm.selectProfile(uid)
+                },
+                onOpenHashtag = { tag ->
+                    commentingNotificationPostId = null
+                    viewingNotificationPostId = null
+                    showNotifications = false
+                    vm.openHashtagInDiscover(tag)
+                    currentTab = ZuppyDest.DISCOVER
+                },
+                onDismiss = { commentingNotificationPostId = null },
+                onSend = { text -> vm.addPostComment(post, text) }
+            )
+        } ?: run { commentingNotificationPostId = null }
     }
 
     if (showAccountSwitcher) {

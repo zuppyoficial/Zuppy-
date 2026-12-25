@@ -94,6 +94,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -141,13 +142,17 @@ import com.example.ui.theme.ZuppyNeonBlue
 import com.example.ui.theme.ZuppyPink
 import com.example.ui.theme.ZuppyViolet
 import com.example.ui.theme.ZuppyVioletSoft
+import com.example.util.MediaCompressor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun MessagesScreen(
     viewModel: ZuppyViewModel,
     onOpenUserProfile: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val activeChat by viewModel.activeChat.collectAsStateWithLifecycle()
     val chatsState by viewModel.chatsState.collectAsStateWithLifecycle()
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
@@ -242,15 +247,31 @@ fun MessagesScreen(
             },
             onSendPhoto = { uri ->
                 val rep = replyingTo
-                viewModel.sendMessage(
-                    text = "Foto",
-                    mediaKey = uri,
-                    messageType = "PHOTO",
-                    replyToMessageId = rep?.id.orEmpty(),
-                    replyToText = rep?.let(::previewTextForMessage).orEmpty(),
-                    replyToSenderId = rep?.senderId.orEmpty()
-                )
                 replyingTo = null
+                scope.launch {
+                    val cloudMedia = MediaCompressor.ensureCloudMediaKey(
+                        context = context,
+                        rawKey = uri,
+                        maxDim = MediaCompressor.MAX_CHAT_PHOTO_DIM,
+                        maxChars = MediaCompressor.MAX_CHAT_PHOTO_CHARS
+                    )
+                    if (cloudMedia != null) {
+                        viewModel.sendMessage(
+                            text = "Foto",
+                            mediaKey = cloudMedia,
+                            messageType = "PHOTO",
+                            replyToMessageId = rep?.id.orEmpty(),
+                            replyToText = rep?.let(::previewTextForMessage).orEmpty(),
+                            replyToSenderId = rep?.senderId.orEmpty()
+                        )
+                    } else {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Não foi possível preparar a foto.",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
             },
             onSendAudio = { secs, dataUrl ->
                 val rep = replyingTo

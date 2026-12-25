@@ -62,6 +62,7 @@ import com.example.ui.components.EmptyStateCard
 import com.example.data.VerificationBadgeType
 import com.example.data.buildVerifiedBadgeMap
 import com.example.ui.components.BadgeMeaningDialog
+import com.example.ui.components.MentionableText
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
 import com.example.ui.components.ZuppyMediaImage
@@ -73,7 +74,8 @@ import com.example.ui.theme.ZuppyMint
 fun ReelsScreen(
     viewModel: ZuppyViewModel,
     onOpenCreateReel: () -> Unit,
-    onOpenProfile: (String) -> Unit
+    onOpenProfile: (String) -> Unit,
+    onOpenHashtag: ((String) -> Unit)? = null
 ) {
     val reelsState by viewModel.reelsState.collectAsStateWithLifecycle()
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
@@ -331,10 +333,13 @@ fun ReelsScreen(
                                 }
                             }
                             if (reel.caption.isNotBlank()) {
-                                Text(
+                                MentionableText(
                                     text = reel.caption,
-                                    color = Color.White,
+                                    users = users,
+                                    onOpenProfile = onOpenProfile,
+                                    onOpenHashtag = onOpenHashtag,
                                     style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White,
                                     maxLines = 3
                                 )
                             }
@@ -368,6 +373,15 @@ fun ReelsScreen(
             commentsFlow = remember(reel.id) { viewModel.observeReelComments(reel.id) },
             currentUid = viewModel.currentUser.uid,
             verifiedBadgeMap = verifiedBadgeMap,
+            allUsers = users,
+            onOpenProfile = { targetId ->
+                commentingReel = null
+                onOpenProfile(targetId)
+            },
+            onOpenHashtag = { tag ->
+                commentingReel = null
+                onOpenHashtag?.invoke(tag)
+            },
             onDismiss = { commentingReel = null },
             onSend = { viewModel.addReelComment(reel, it) },
             onReportComment = { comment, reason ->

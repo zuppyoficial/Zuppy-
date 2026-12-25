@@ -75,9 +75,12 @@ import com.example.ui.ZuppyViewModel
 import com.example.ui.components.MentionSuggestionsRow
 import com.example.ui.components.ZuppyMediaImage
 import com.example.ui.components.applyMentionSuggestion
+import androidx.compose.runtime.rememberCoroutineScope
 import com.example.ui.components.extractActiveMentionQuery
 import com.example.ui.theme.ZuppyMint
+import com.example.util.MediaCompressor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -89,10 +92,13 @@ fun CreateContentSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
     val allUsers = (usersState as? UiState.Success)?.data.orEmpty()
     var mode by remember { mutableIntStateOf(if (initialMode in 0..2) initialMode else 0) }
+    var isUploading by remember { mutableStateOf(false) }
+    var uploadError by remember { mutableStateOf<String?>(null) }
     var caption by remember { mutableStateOf("") }
     var location by remember { mutableStateOf("") }
     var enablePoll by remember { mutableStateOf(initialMode == 3) }
@@ -506,41 +512,93 @@ fun CreateContentSheet(
                 }
             }
 
+            uploadError?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
             Button(
-                enabled = selectedMedia.isNotEmpty(),
+                enabled = selectedMedia.isNotEmpty() && !isUploading,
                 onClick = {
                     val mediaList = selectedMedia.toList()
-                    if (mediaList.isEmpty()) return@Button
-                    when (mode) {
-                        0 -> {
-                            val cleanOpts = if (enablePoll) pollOptions.map { it.trim() }.filter { it.isNotBlank() } else emptyList()
-                            val q = if (enablePoll && cleanOpts.size >= 2) pollQuestion.trim() else ""
-                            viewModel.createPost(
-                                caption = caption,
-                                location = location,
-                                mediaKeys = mediaList,
-                                mediaType = if (mediaList.size > 1) "CAROUSEL" else "PHOTO",
-                                pollQuestion = q,
-                                pollOptions = if (q.isNotBlank()) cleanOpts else emptyList()
-                            )
-                            activeDraftId?.let { id ->
-                                drafts = PostDraftsStore.delete(context, viewModel.currentUserId, id)
+                    if (mediaList.isEmpty() || isUploading) return@Button
+                    uploadError = null
+                    isUploading = true
+                    scope.launch {
+                        when (mode) {
+                            0 -> {
+                                val uploaded = mediaList.mapNotNull { key ->
+                                    MediaCompressor.ensureCloudMediaKey(
+                                        context = context,
+                                        rawKey = key,
+                                        maxDim = MediaCompressor.MAX_POST_PHOTO_DIM,
+                                        maxChars = MediaCompressor.MAX_POST_PHOTO_CHARS
+                                    )
+                                }
+                                if (uploaded.isEmpty()) {
+                                    isUploading = false
+                                    uploadError = "Não foi possível preparar a imagem. Tente escolher outra foto."
+                                    return@launch
+                                }
+                                val cleanOpts = if (enablePoll) pollOptions.map { it.trim() }.filter { it.isNotBlank() } else emptyList()
+                                val q = if (enablePoll && cleanOpts.size >= 2) pollQuestion.trim() else ""
+                                viewModel.createPost(
+                                    caption = caption,
+                                    location = location,
+                                    mediaKeys = uploaded,
+                                    mediaType = if (uploaded.size > 1) "CAROUSEL" else "PHOTO",
+                                    pollQuestion = q,
+                                    pollOptions = if (q.isNotBlank()) cleanOpts else emptyList()
+                                )
+                                activeDraftId?.let { id ->
+                                    drafts = PostDraftsStore.delete(context, viewModel.currentUserId, id)
+                                }
+                            }
+                            1 -> {
+                                val uploaded = MediaCompressor.ensureCloudMediaKey(
+                                    context = context,
+                                    rawKey = mediaList.first(),
+                                    maxDim = MediaCompressor.MAX_STORY_REEL_DIM,
+                                    maxChars = MediaCompressor.MAX_STORY_REEL_CHARS
+                                )
+                                if (uploaded == null) {
+                                    isUploading = false
+                                    uploadError = "Não foi possível preparar a foto do story."
+                                    return@launch
+                                }
+                                viewModel.createStory(
+                                    mediaKey = uploaded,
+                                    caption = caption,
+                                    highlightTitle = highlightTitle,
+                                    permanent = saveAsHighlight
+                                )
+                            }
+                            2 -> {
+                                val uploaded = MediaCompressor.ensureCloudMediaKey(
+                                    context = context,
+                                    rawKey = mediaList.first(),
+                                    maxDim = MediaCompressor.MAX_STORY_REEL_DIM,
+                                    maxChars = MediaCompressor.MAX_STORY_REEL_CHARS
+                                )
+                                if (uploaded == null) {
+                                    isUploading = false
+                                    uploadError = "Não foi possível preparar a capa do Reel."
+                                    return@launch
+                                }
+                                viewModel.createReel(
+                                    mediaKey = uploaded,
+                                    caption = caption,
+                                    musicTitle = musicTitle,
+                                    musicArtist = musicArtist
+                                )
                             }
                         }
-                        1 -> viewModel.createStory(
-                            mediaKey = mediaList.first(),
-                            caption = caption,
-                            highlightTitle = highlightTitle,
-                            permanent = saveAsHighlight
-                        )
-                        2 -> viewModel.createReel(
-                            mediaKey = mediaList.first(),
-                            caption = caption,
-                            musicTitle = musicTitle,
-                            musicArtist = musicArtist
-                        )
+                        isUploading = false
+                        onDismiss()
                     }
-                    onDismiss()
                 },
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
@@ -549,9 +607,10 @@ fun CreateContentSheet(
                     .testTag("publish_content_button")
             ) {
                 Text(
-                    when (mode) {
-                        0 -> if (enablePoll && pollQuestion.isNotBlank()) "Publicar com enquete" else "Publicar no Feed"
-                        1 -> "Publicar Story"
+                    when {
+                        isUploading -> "Enviando imagem..."
+                        mode == 0 -> if (enablePoll && pollQuestion.isNotBlank()) "Publicar com enquete" else "Publicar no Feed"
+                        mode == 1 -> "Publicar Story"
                         else -> "Publicar Reel"
                     }
                 )
