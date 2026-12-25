@@ -279,6 +279,9 @@ data class ChatThread(
     val lastMessageType: String = "TEXT",
     val lastSenderId: String = "",
     val unreadBy: List<String> = emptyList(),
+    val pinnedBy: List<String> = emptyList(),
+    val mutedBy: List<String> = emptyList(),
+    val typingBy: Map<String, Long> = emptyMap(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -286,7 +289,18 @@ data class ChatThread(
     fun otherName(myUid: String): String = if (userAId == myUid) userBName else userAName
     fun otherHandle(myUid: String): String = if (userAId == myUid) userBHandle else userAHandle
     fun otherAvatarKey(myUid: String): String = if (userAId == myUid) userBAvatarKey else userAAvatarKey
+    fun isPinnedBy(myUid: String): Boolean = myUid.isNotBlank() && myUid in pinnedBy
+    fun isMutedBy(myUid: String): Boolean = myUid.isNotBlank() && myUid in mutedBy
+    fun isOtherTyping(myUid: String, nowMs: Long): Boolean {
+        val otherId = otherUserId(myUid)
+        if (otherId.isBlank()) return false
+        val typedAt = typingBy[otherId] ?: return false
+        return typedAt > 0L && (nowMs - typedAt) in -5_000L..6_500L
+    }
 }
+
+val CHAT_REACTION_EMOJIS: List<String> = listOf("❤️", "😂", "👍", "🔥", "😮", "😢")
+const val CHAT_EDIT_WINDOW_MS: Long = 15 * 60_000L
 
 @Keep
 @IgnoreExtraProperties
@@ -306,11 +320,36 @@ data class ChatMessage(
     val deleted: Boolean = false,
     val hiddenByAdmin: Boolean = false,
     val moderationReason: String = "",
+    val reactions: Map<String, String> = emptyMap(),
+    val forwarded: Boolean = false,
+    val editedAt: Timestamp? = null,
     val messageType: String = "TEXT",
     val seen: Boolean = false,
     val audioDurationSec: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
-)
+) {
+    fun reactionBy(uid: String): String = if (uid.isBlank()) "" else reactions[uid].orEmpty()
+    fun reactionCounts(): List<Pair<String, Int>> =
+        reactions.values
+            .filter { it in CHAT_REACTION_EMOJIS }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key to it.value }
+
+    fun canEditBy(uid: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (uid.isBlank() || senderId != uid || deleted || hiddenByAdmin || messageType != "TEXT") return false
+        val createdMs = createdAt?.toDate()?.time ?: return false
+        return (nowMs - createdMs) in -60_000L..CHAT_EDIT_WINDOW_MS
+    }
+
+    fun editRemainingMinutes(nowMs: Long = System.currentTimeMillis()): Int {
+        val createdMs = createdAt?.toDate()?.time ?: return 0
+        val remainingMs = CHAT_EDIT_WINDOW_MS - (nowMs - createdMs)
+        return ((remainingMs + 59_999L) / 60_000L).toInt().coerceIn(1, 15)
+    }
+}
 
 @Keep
 @IgnoreExtraProperties

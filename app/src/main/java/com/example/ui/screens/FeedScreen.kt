@@ -124,6 +124,7 @@ import androidx.compose.material.icons.rounded.Insights
 import com.example.ui.components.CreatorInsightsSheet
 import com.example.ui.components.FloatingHeartOverlay
 import com.example.ui.components.HeartBurstEvent
+import com.example.ui.components.ZoomablePhotoDialog
 import com.example.ui.components.MentionSuggestionsRow
 import com.example.ui.components.MentionableText
 import com.example.ui.components.PromotePostDialog
@@ -891,6 +892,7 @@ fun PostCard(
     onReport: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var zoomedSlideIndex by remember { mutableStateOf<Int?>(null) }
     val heartBursts = remember { mutableStateListOf<HeartBurstEvent>() }
     var nextHeartId by remember { mutableLongStateOf(0L) }
     val haptic = LocalHapticFeedback.current
@@ -1118,8 +1120,11 @@ fun PostCard(
                     .aspectRatio(4f / 3.4f)
                     .padding(horizontal = 10.dp)
                     .clip(RoundedCornerShape(18.dp))
-                    .pointerInput(post.id, isLiked) {
+                    .pointerInput(post.id, isLiked, pagerState.currentPage) {
                         detectTapGestures(
+                            onTap = {
+                                zoomedSlideIndex = pagerState.currentPage
+                            },
                             onDoubleTap = { tapOffset ->
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 nextHeartId += 1L
@@ -1169,6 +1174,15 @@ fun PostCard(
                         heartBursts.removeAll { it.id == finishedId }
                     },
                     modifier = Modifier.testTag("floating_heart_overlay_${post.id}")
+                )
+            }
+
+            zoomedSlideIndex?.let { startPage ->
+                ZoomablePhotoDialog(
+                    mediaKeys = slides,
+                    initialPage = startPage,
+                    contentDescription = post.caption.ifBlank { "Foto da publicação" },
+                    onDismiss = { zoomedSlideIndex = null }
                 )
             }
 

@@ -1034,6 +1034,80 @@ class ZuppyViewModel(
         }
     }
 
+    fun toggleChatMessageReaction(chatId: String, message: ChatMessage, emoji: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.toggleChatMessageReaction(chatId, message, emoji)
+                .onFailure { emitMessage("Erro ao reagir à mensagem.") }
+        }
+    }
+
+    fun updateChatTyping(chatId: String, isTyping: Boolean) {
+        if (chatId.isBlank() || currentUserId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateChatTyping(chatId, isTyping)
+        }
+    }
+
+    fun editChatMessage(chat: ChatThread, message: ChatMessage, newText: String) {
+        val clean = newText.trim()
+        if (clean.isEmpty()) {
+            emitMessage("A mensagem não pode ficar vazia.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.editChatMessage(chat, message, clean)
+                .onSuccess { emitMessage("Mensagem editada.") }
+                .onFailure { err ->
+                    emitMessage(err.localizedMessage?.take(100) ?: "Não foi possível editar a mensagem.")
+                }
+        }
+    }
+
+    fun toggleChatPinned(chat: ChatThread) {
+        val currentlyPinned = chat.isPinnedBy(currentUserId)
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.toggleChatPinned(chat.id, currentlyPinned)
+                .onSuccess {
+                    emitMessage(if (currentlyPinned) "Conversa desafixada." else "Conversa fixada no topo.")
+                }
+                .onFailure { emitMessage("Erro ao atualizar conversa.") }
+        }
+    }
+
+    fun toggleChatMuted(chat: ChatThread) {
+        val currentlyMuted = chat.isMutedBy(currentUserId)
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.toggleChatMuted(chat.id, currentlyMuted)
+                .onSuccess {
+                    emitMessage(if (currentlyMuted) "Notificações da conversa ativadas." else "Conversa silenciada.")
+                }
+                .onFailure { emitMessage("Erro ao atualizar notificações da conversa.") }
+        }
+    }
+
+    fun forwardMessageToChat(message: ChatMessage, targetChat: ChatThread) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.forwardMessageToChat(targetChat, currentProfile, message)
+                .onSuccess {
+                    val name = targetChat.otherName(currentUserId).ifBlank { "contato" }
+                    emitMessage("Mensagem encaminhada para $name.")
+                }
+                .onFailure { emitMessage("Erro ao encaminhar mensagem.") }
+        }
+    }
+
+    fun forwardMessageToUser(message: ChatMessage, targetUser: UserProfile) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.getOrCreateChat(currentProfile, targetUser)
+                .onSuccess { targetChat ->
+                    repository.forwardMessageToChat(targetChat, currentProfile, message)
+                        .onSuccess { emitMessage("Mensagem encaminhada para ${targetUser.displayName}.") }
+                        .onFailure { emitMessage("Erro ao encaminhar mensagem.") }
+                }
+                .onFailure { emitMessage("Não foi possível abrir a conversa de destino.") }
+        }
+    }
+
     fun openChatById(chatId: String): Boolean {
         val list = (chatsState.value as? UiState.Success)?.data.orEmpty()
         val found = list.firstOrNull { it.id == chatId } ?: return false

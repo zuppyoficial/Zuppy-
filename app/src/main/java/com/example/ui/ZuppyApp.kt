@@ -109,6 +109,7 @@ import com.example.auth.RecentAccountsStore
 import com.example.auth.SavedAccountEntry
 import com.example.auth.signOutUser
 import com.example.auth.switchToGoogleAccount
+import com.example.data.AppNotification
 import com.example.data.BrandIconStore
 import com.example.data.DefaultLegalDocuments
 import com.example.data.LegalDocument
@@ -119,6 +120,7 @@ import com.example.data.UiState
 import com.example.data.ZuppyRepository
 import com.example.data.isCurrentlyOnline
 import com.example.ui.components.AccountSwitcherSheet
+import com.example.ui.components.LiveNotificationBanner
 import com.example.ui.components.PostViewerDialog
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
@@ -371,6 +373,9 @@ private fun ZuppyAuthenticatedShell(
     var viewingStory by remember { mutableStateOf<Story?>(null) }
     var viewingNotificationPostId by remember { mutableStateOf<String?>(null) }
     var commentingNotificationPostId by remember { mutableStateOf<String?>(null) }
+    var liveBannerNotification by remember { mutableStateOf<AppNotification?>(null) }
+    var notificationsSeeded by remember { mutableStateOf(false) }
+    val seenNotificationIds = remember { mutableSetOf<String>() }
     var showAccountSwitcher by remember { mutableStateOf(false) }
     var isSwitchingAccount by remember { mutableStateOf(false) }
     var switchAccountError by remember { mutableStateOf<String?>(null) }
@@ -378,6 +383,33 @@ private fun ZuppyAuthenticatedShell(
 
     LaunchedEffect(context) {
         savedAccounts = withContext(Dispatchers.IO) { RecentAccountsStore.load(context) }
+    }
+
+    LaunchedEffect(notificationsState, chatsState, showNotifications, currentTab, activeChat) {
+        val loaded = (notificationsState as? UiState.Success)?.data ?: return@LaunchedEffect
+        if (!notificationsSeeded) {
+            seenNotificationIds.addAll(loaded.map { it.id })
+            notificationsSeeded = true
+            return@LaunchedEffect
+        }
+        val inDirectChat = currentTab == ZuppyDest.MESSAGES && activeChat != null
+        val mutedChatIds = (chatsState as? UiState.Success)?.data
+            ?.filter { it.isMutedBy(user.uid) }
+            ?.map { it.id }
+            ?.toSet()
+            .orEmpty()
+        val newestUnread = loaded
+            .filter {
+                !it.read &&
+                    it.id.isNotBlank() &&
+                    it.id !in seenNotificationIds &&
+                    !(it.type == "MESSAGE" && it.targetId in mutedChatIds)
+            }
+            .maxByOrNull { it.createdAt?.seconds ?: 0L }
+        seenNotificationIds.addAll(loaded.map { it.id })
+        if (newestUnread != null && !showNotifications && !inDirectChat) {
+            liveBannerNotification = newestUnread
+        }
     }
 
     LaunchedEffect(
@@ -1372,6 +1404,41 @@ private fun ZuppyAuthenticatedShell(
             }
         )
     }
+
+    LiveNotificationBanner(
+        notification = liveBannerNotification,
+        onOpen = { notif ->
+            liveBannerNotification = null
+            vm.markNotificationRead(notif.id)
+            val stories = (vm.storiesState.value as? UiState.Success)?.data.orEmpty()
+            val posts = (vm.feedPostsState.value as? UiState.Success)?.data.orEmpty()
+            when {
+                notif.type == "MESSAGE" -> {
+                    closeOverlays()
+                    if (notif.actorHandle == "suportezuppy" || notif.message.startsWith("Suporte Zuppy:")) {
+                        if (notif.targetId.isNotBlank()) vm.openSupportTicketFromNotification(notif.targetId)
+                        showFullMenu = true
+                    } else {
+                        currentTab = ZuppyDest.MESSAGES
+                        if (notif.targetId.isNotBlank()) vm.openChatById(notif.targetId)
+                    }
+                }
+                notif.type == "STORY_MENTION" && stories.any { it.id == notif.targetId } -> {
+                    closeOverlays()
+                    viewingStory = stories.first { it.id == notif.targetId }
+                }
+                notif.type in setOf("LIKE", "COMMENT", "REPLY", "TAG") && posts.any { it.id == notif.targetId } -> {
+                    closeOverlays()
+                    viewingNotificationPostId = notif.targetId
+                }
+                notif.actorId.isNotBlank() -> {
+                    closeOverlays()
+                    vm.selectProfile(notif.actorId)
+                }
+            }
+        },
+        onDismiss = { liveBannerNotification = null }
+    )
 
     val notificationPostsState by vm.feedPostsState.collectAsStateWithLifecycle()
     val notificationPrivateState by vm.privateInfoState.collectAsStateWithLifecycle()

@@ -1191,7 +1191,11 @@ class ZuppyRepository(
         audioDataUrl: String = "",
         replyToMessageId: String = "",
         replyToText: String = "",
-        replyToSenderId: String = ""
+        replyToSenderId: String = "",
+        sharedPostId: String = "",
+        sharedPostAuthor: String = "",
+        sharedPostCaption: String = "",
+        forwarded: Boolean = false
     ): Result<Unit> = runCatchingMutation(OperationType.CREATE, "chats/${chat.id}/messages") {
         val uid = requireUserId()
         val otherUid = chat.otherUserId(uid)
@@ -1201,6 +1205,7 @@ class ZuppyRepository(
             "messageType" to messageType,
             "seen" to false,
             "deleted" to false,
+            "forwarded" to forwarded,
             "audioDurationSec" to audioDurationSec.coerceIn(0L, 600L),
             "createdAt" to FieldValue.serverTimestamp()
         )
@@ -1214,6 +1219,9 @@ class ZuppyRepository(
             msgPayload["replyToText"] = replyToText.trim().take(200)
             msgPayload["replyToSenderId"] = replyToSenderId.take(128)
         }
+        if (sharedPostId.isNotBlank()) msgPayload["sharedPostId"] = sharedPostId.take(128)
+        if (sharedPostAuthor.isNotBlank()) msgPayload["sharedPostAuthor"] = sharedPostAuthor.trim().take(80)
+        if (sharedPostCaption.isNotBlank()) msgPayload["sharedPostCaption"] = sharedPostCaption.trim().take(240)
 
         db.collection("chats").document(chat.id).collection("messages").document().set(msgPayload).await()
         val preview = when (messageType) {
@@ -1268,6 +1276,90 @@ class ZuppyRepository(
                         "audioDataUrl" to ""
                     )
                 ).await()
+        }
+
+    suspend fun toggleChatMessageReaction(
+        chatId: String,
+        message: ChatMessage,
+        emoji: String
+    ): Result<Unit> = runCatchingMutation(OperationType.UPDATE, "chats/$chatId/messages/${message.id}") {
+        val uid = requireUserId()
+        require(emoji in CHAT_REACTION_EMOJIS) { "Emoji não suportado." }
+        val ref = db.collection("chats").document(chatId).collection("messages").document(message.id)
+        val currentEmoji = message.reactionBy(uid)
+        val value: Any = if (currentEmoji == emoji) FieldValue.delete() else emoji
+        ref.update(com.google.firebase.firestore.FieldPath.of("reactions", uid), value).await()
+    }
+
+    suspend fun editChatMessage(
+        chat: ChatThread,
+        message: ChatMessage,
+        newText: String
+    ): Result<Unit> = runCatchingMutation(OperationType.UPDATE, "chats/${chat.id}/messages/${message.id}") {
+        val uid = requireUserId()
+        val cleanText = newText.trim().take(1000)
+        require(cleanText.isNotEmpty()) { "A mensagem não pode ficar vazia." }
+        require(message.canEditBy(uid)) { "O prazo de 15 minutos para editar esta mensagem expirou." }
+        db.collection("chats").document(chat.id).collection("messages").document(message.id)
+            .update(
+                mapOf(
+                    "text" to cleanText,
+                    "editedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        if (chat.lastSenderId == uid && chat.lastMessageType == "TEXT" &&
+            chat.lastMessageText.trim() == message.text.trim().take(120)
+        ) {
+            db.collection("chats").document(chat.id)
+                .update(mapOf("lastMessageText" to cleanText.take(120)))
+                .await()
+        }
+    }
+
+    suspend fun toggleChatPinned(chatId: String, currentlyPinned: Boolean): Result<Unit> =
+        runCatchingMutation(OperationType.UPDATE, "chats/$chatId") {
+            val uid = requireUserId()
+            val updateValue = if (currentlyPinned) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
+            db.collection("chats").document(chatId)
+                .update(mapOf("pinnedBy" to updateValue))
+                .await()
+        }
+
+    suspend fun toggleChatMuted(chatId: String, currentlyMuted: Boolean): Result<Unit> =
+        runCatchingMutation(OperationType.UPDATE, "chats/$chatId") {
+            val uid = requireUserId()
+            val updateValue = if (currentlyMuted) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
+            db.collection("chats").document(chatId)
+                .update(mapOf("mutedBy" to updateValue))
+                .await()
+        }
+
+    suspend fun forwardMessageToChat(
+        targetChat: ChatThread,
+        sender: UserProfile,
+        message: ChatMessage
+    ): Result<Unit> = sendMessage(
+        chat = targetChat,
+        sender = sender,
+        text = message.text,
+        mediaKey = message.mediaKey,
+        messageType = message.messageType,
+        audioDurationSec = message.audioDurationSec,
+        audioDataUrl = message.audioDataUrl,
+        sharedPostId = message.sharedPostId,
+        sharedPostAuthor = message.sharedPostAuthor,
+        sharedPostCaption = message.sharedPostCaption,
+        forwarded = true
+    )
+
+    suspend fun updateChatTyping(chatId: String, isTyping: Boolean): Result<Unit> =
+        runCatchingMutation(OperationType.UPDATE, "chats/$chatId") {
+            val uid = requireUserId()
+            if (chatId.isBlank()) return@runCatchingMutation
+            val value: Any = if (isTyping) System.currentTimeMillis() else FieldValue.delete()
+            db.collection("chats").document(chatId)
+                .update(com.google.firebase.firestore.FieldPath.of("typingBy", uid), value)
+                .await()
         }
 
     suspend fun adminHideChatMessage(targetId: String, reason: String): Result<Unit> =

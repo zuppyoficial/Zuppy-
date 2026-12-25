@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,6 +82,7 @@ fun PostViewerDialog(
 ) {
     val mediaList = post.mediaKeys.ifEmpty { listOf("rooftop") }
     val pagerState = rememberPagerState(pageCount = { mediaList.size })
+    var zoomedSlideIndex by remember { mutableStateOf<Int?>(null) }
     val heartBursts = remember { mutableStateListOf<HeartBurstEvent>() }
     var nextHeartId by remember { mutableLongStateOf(0L) }
     val haptic = LocalHapticFeedback.current
@@ -170,8 +173,11 @@ fun PostViewerDialog(
                         .fillMaxWidth()
                         .aspectRatio(1f)
                         .background(Color.Black)
-                        .pointerInput(post.id, isLiked) {
+                        .pointerInput(post.id, isLiked, pagerState.currentPage) {
                             detectTapGestures(
+                                onTap = {
+                                    zoomedSlideIndex = pagerState.currentPage
+                                },
                                 onDoubleTap = { tapOffset ->
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     nextHeartId += 1L
@@ -213,12 +219,38 @@ fun PostViewerDialog(
                         }
                     }
 
+                    IconButton(
+                        onClick = { zoomedSlideIndex = pagerState.currentPage },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .size(48.dp)
+                            .background(Color.Black.copy(alpha = 0.52f), CircleShape)
+                            .testTag("post_viewer_zoom_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ZoomIn,
+                            contentDescription = "Ampliar foto",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
                     FloatingHeartOverlay(
                         events = heartBursts,
                         onEventFinished = { finishedId ->
                             heartBursts.removeAll { it.id == finishedId }
                         },
                         modifier = Modifier.testTag("post_viewer_heart_overlay_${post.id}")
+                    )
+                }
+
+                zoomedSlideIndex?.let { startPage ->
+                    ZoomablePhotoDialog(
+                        mediaKeys = mediaList,
+                        initialPage = startPage,
+                        contentDescription = post.caption.ifBlank { "Foto da publicação" },
+                        onDismiss = { zoomedSlideIndex = null }
                     )
                 }
 

@@ -257,6 +257,9 @@ service cloud.firestore {
         && data.lastMessageType in ['TEXT', 'PHOTO', 'AUDIO', 'STICKER', 'POST_SHARE']
         && data.lastSenderId is string && data.lastSenderId.size() <= 128
         && isBoundedStringList(data, 'unreadBy', 2)
+        && (!('pinnedBy' in data) || isBoundedStringList(data, 'pinnedBy', 2))
+        && (!('mutedBy' in data) || isBoundedStringList(data, 'mutedBy', 2))
+        && (!('typingBy' in data) || (data.typingBy is map && data.typingBy.size() <= 2))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
@@ -277,6 +280,9 @@ service cloud.firestore {
         && (!('deleted' in data) || data.deleted is bool)
         && (!('hiddenByAdmin' in data) || data.hiddenByAdmin is bool)
         && isOptionalString(data, 'moderationReason', 300)
+        && (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 2))
+        && (!('forwarded' in data) || data.forwarded is bool)
+        && (!('editedAt' in data) || isValidTimestamp(data.editedAt))
         && data.messageType in ['TEXT', 'PHOTO', 'AUDIO', 'STICKER', 'POST_SHARE']
         && data.seen is bool
         && data.audioDurationSec is int && data.audioDurationSec >= 0 && data.audioDurationSec <= 600
@@ -844,14 +850,14 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(chatId)
         && request.auth.uid in incoming().participantIds
         && incoming().keys().hasAll(['participantIds', 'userAId', 'userAName', 'userBId', 'userBName', 'lastMessageText', 'lastMessageType', 'lastSenderId', 'unreadBy', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['participantIds', 'userAId', 'userAName', 'userAHandle', 'userAAvatarKey', 'userBId', 'userBName', 'userBHandle', 'userBAvatarKey', 'lastMessageText', 'lastMessageType', 'lastSenderId', 'unreadBy', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['participantIds', 'userAId', 'userAName', 'userAHandle', 'userAAvatarKey', 'userBId', 'userBName', 'userBHandle', 'userBAvatarKey', 'lastMessageText', 'lastMessageType', 'lastSenderId', 'unreadBy', 'pinnedBy', 'mutedBy', 'typingBy', 'createdAt', 'updatedAt'])
         && isValidChat(incoming());
 
       allow update: if isSignedIn() && isValidId(chatId) && isValidChat(incoming())
         && request.auth.uid in existing().participantIds
         && incoming().participantIds == existing().participantIds
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageType', 'lastSenderId', 'unreadBy', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageType', 'lastSenderId', 'unreadBy', 'pinnedBy', 'mutedBy', 'typingBy', 'updatedAt']);
 
       match /messages/{messageId} {
         allow get: if isSignedIn() && isValidId(messageId)
@@ -871,7 +877,7 @@ service cloud.firestore {
             'replyToMessageId', 'replyToText', 'replyToSenderId',
             'sharedPostId', 'sharedPostAuthor', 'sharedPostCaption',
             'deleted', 'hiddenByAdmin', 'moderationReason',
-            'messageType', 'seen', 'audioDurationSec', 'createdAt'
+            'reactions', 'forwarded', 'editedAt', 'messageType', 'seen', 'audioDurationSec', 'createdAt'
           ])
           && isValidChatMessage(incoming());
 
@@ -882,6 +888,15 @@ service cloud.firestore {
           && (
             (request.auth.uid in existing().participantIds
               && incoming().diff(existing()).affectedKeys().hasOnly(['seen']))
+            || (request.auth.uid in existing().participantIds
+              && incoming().diff(existing()).affectedKeys().hasOnly(['reactions']))
+            || (existing().senderId == request.auth.uid
+              && existing().messageType == 'TEXT'
+              && (!('deleted' in existing()) || existing().deleted == false)
+              && (!('hiddenByAdmin' in existing()) || existing().hiddenByAdmin == false)
+              && request.time <= existing().createdAt + duration.value(15, 'm')
+              && incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1000
+              && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt']))
             || (existing().senderId == request.auth.uid
               && incoming().deleted == true
               && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'text', 'mediaKey', 'audioDataUrl']))
