@@ -268,8 +268,8 @@ fun MentionSuggestionsRow(
         items(matches, key = { it.uid.ifBlank { it.id } }) { user ->
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = ZuppyDarkSurfaceVariant,
-                border = BorderStroke(1.dp, ZuppyCardBorder),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .heightIn(min = 48.dp)

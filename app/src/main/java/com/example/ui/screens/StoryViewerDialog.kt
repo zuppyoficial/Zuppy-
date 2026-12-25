@@ -47,6 +47,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -57,12 +59,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -72,6 +78,8 @@ import com.example.data.Story
 import com.example.data.UiState
 import com.example.data.formatRelativeTime
 import com.example.ui.ZuppyViewModel
+import com.example.ui.components.EmojiBurstEvent
+import com.example.ui.components.FloatingEmojiBurstOverlay
 import com.example.ui.components.MentionableText
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
@@ -95,6 +103,9 @@ fun StoryViewerDialog(
     val storiesState by viewModel.storiesState.collectAsStateWithLifecycle()
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
     val allUsers = (usersState as? UiState.Success)?.data.orEmpty()
+    val haptic = LocalHapticFeedback.current
+    val emojiBursts = remember { mutableStateListOf<EmojiBurstEvent>() }
+    var nextEmojiBurstId by remember { mutableLongStateOf(0L) }
 
     val authorGroups = remember(storiesState, story.id, story.authorId, story.permanentHighlight, story.highlightTitle) {
         val loaded = (storiesState as? UiState.Success)?.data.orEmpty()
@@ -409,19 +420,30 @@ fun StoryViewerDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        listOf("🔥", "❤️", "😂", "👏", "✨").forEach { emoji ->
+                        listOf("🔥", "❤️", "😂", "👏", "✨").forEachIndexed { idx, emoji ->
                             Surface(
                                 shape = CircleShape,
                                 color = Color.Black.copy(alpha = 0.45f),
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        nextEmojiBurstId += 1L
+                                        val bias = (idx + 0.5f) / 5f
+                                        emojiBursts.add(
+                                            EmojiBurstEvent(
+                                                id = nextEmojiBurstId,
+                                                emoji = emoji,
+                                                horizontalBias = bias.coerceIn(0.14f, 0.86f)
+                                            )
+                                        )
                                         if (isOwnStory) {
                                             viewModel.recordStoryView(currentStory, reactionEmoji = emoji)
                                         } else {
                                             viewModel.replyToStory(currentStory, text = "", reactionEmoji = emoji)
                                         }
                                     }
+                                    .testTag("story_quick_reaction_$idx")
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(text = emoji, fontSize = 22.sp)
@@ -487,6 +509,14 @@ fun StoryViewerDialog(
                         }
                     }
                 }
+
+                FloatingEmojiBurstOverlay(
+                    events = emojiBursts,
+                    onEventFinished = { finishedId ->
+                        emojiBursts.removeAll { it.id == finishedId }
+                    },
+                    modifier = Modifier.testTag("story_emoji_burst_overlay")
+                )
             }
         }
     }
@@ -502,36 +532,89 @@ fun StoryViewerDialog(
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 24.dp)
             ) {
-                Text("Quem visualizou (${views.size})", style = MaterialTheme.typography.titleLarge)
+                val sortedViews = remember(views) {
+                    views.sortedByDescending { it.viewedAt?.seconds ?: 0L }
+                }
+                Text(
+                    text = "Quem visualizou (${sortedViews.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Spacer(modifier = Modifier.height(12.dp))
                 LazyColumn(
-                    modifier = Modifier.height(240.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.height(280.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (views.isEmpty()) {
+                    if (sortedViews.isEmpty()) {
                         item {
                             Text(
                                 "Nenhuma visualização registrada ainda.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 16.dp)
                             )
                         }
                     } else {
-                        items(views, key = { it.id }) { viewer ->
+                        items(sortedViews, key = { it.id }) { viewer ->
+                            val viewerProfile = allUsers.firstOrNull {
+                                it.uid == viewer.userId || it.id == viewer.userId
+                            }
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(enabled = viewer.userId.isNotBlank() && onOpenProfile != null) {
+                                        showViewersSheet = false
+                                        onDismiss()
+                                        onOpenProfile?.invoke(viewer.userId)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                                    .testTag("story_viewer_row_${viewer.userId}"),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Column {
-                                    Text(viewer.viewerName, style = MaterialTheme.typography.titleMedium)
+                                ZuppyAvatar(
+                                    avatarKey = viewerProfile?.avatarKey ?: "mascot",
+                                    displayName = viewerProfile?.displayName ?: viewer.viewerName,
+                                    size = 42.dp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = viewerProfile?.displayName ?: viewer.viewerName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        viewerProfile?.activeBadgeType()?.let { badge ->
+                                            VerifiedBadge(badgeType = badge, size = 15.dp)
+                                        }
+                                    }
                                     Text(
-                                        "@${viewer.viewerHandle} · ${formatRelativeTime(viewer.viewedAt)}",
+                                        text = "@${viewerProfile?.handle?.ifBlank { viewer.viewerHandle } ?: viewer.viewerHandle} · ${formatRelativeTime(viewer.viewedAt)}",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 if (viewer.reactionEmoji.isNotBlank()) {
-                                    Text(viewer.reactionEmoji, fontSize = 22.sp)
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceVariant
+                                    ) {
+                                        Text(
+                                            text = viewer.reactionEmoji,
+                                            fontSize = 20.sp,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -467,10 +467,10 @@ fun SupportTicketListCard(
             .clickable(onClick = onClick)
             .testTag("support_ticket_card_${ticket.id}"),
         shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF131936),
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = if (isUnread) 1.5.dp else 1.dp,
-            color = if (isUnread) ZuppyPink else ZuppyCardBorder
+            color = if (isUnread) ZuppyPink else MaterialTheme.colorScheme.outlineVariant
         )
     ) {
         Column(
@@ -710,15 +710,15 @@ fun SupportChatScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0E24))
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
     ) {
         // Header
         Surface(
-            color = Color(0xFF0E132E),
-            border = BorderStroke(0.5.dp, ZuppyCardBorder)
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Row(
                 modifier = Modifier
@@ -807,8 +807,8 @@ fun SupportChatScreen(
 
         // Ticket Status & Controls Strip
         Surface(
-            color = Color(0xFF121836),
-            border = BorderStroke(0.5.dp, ZuppyCardBorder)
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             if (isAdminView) {
                 Row(
@@ -986,8 +986,8 @@ fun SupportChatScreen(
                                         ) {
                                             Surface(
                                                 shape = RoundedCornerShape(999.dp),
-                                                color = Color(0xFF151C3B),
-                                                border = BorderStroke(0.5.dp, ZuppyCardBorder)
+                                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
                                             ) {
                                                 Text(
                                                     text = item.label,
@@ -1044,11 +1044,11 @@ fun SupportChatScreen(
 
         // Admin Quick Replies
         if (isAdminView) {
-            HorizontalDivider(color = ZuppyCardBorder)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0E132E))
+                    .background(MaterialTheme.colorScheme.surface)
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1056,8 +1056,8 @@ fun SupportChatScreen(
                 SupportQuickReplies.forEachIndexed { idx, reply ->
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = Color(0xFF171E40),
-                        border = BorderStroke(1.dp, ZuppyCardBorder),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .clickable { onSendMessage(reply) }
                             .testTag("support_quick_reply_$idx")
@@ -1078,8 +1078,8 @@ fun SupportChatScreen(
         }
 
         if (isClosedForUser) {
-            HorizontalDivider(color = ZuppyCardBorder)
-            Surface(color = Color(0xFF0E132E)) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Surface(color = MaterialTheme.colorScheme.surface) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1135,8 +1135,8 @@ fun SupportChatScreen(
             // Pending attachment preview strip
             if (pendingAttachment != null || attachmentError != null) {
                 Surface(
-                    color = Color(0xFF121836),
-                    border = BorderStroke(0.5.dp, ZuppyCardBorder),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1178,8 +1178,8 @@ fun SupportChatScreen(
 
             // Composer
             val canSend = (draft.trim().isNotEmpty() || pendingAttachment != null) && !encodingAttachment
-            HorizontalDivider(color = ZuppyCardBorder)
-            Surface(color = Color(0xFF0E132E)) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Surface(color = MaterialTheme.colorScheme.surface) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1225,11 +1225,11 @@ fun SupportChatScreen(
                         shape = RoundedCornerShape(22.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = ZuppyNeonBlue,
-                            unfocusedBorderColor = ZuppyCardBorder,
-                            focusedContainerColor = Color(0xFF141B3A),
-                            unfocusedContainerColor = Color(0xFF141B3A),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -1255,7 +1255,7 @@ fun SupportChatScreen(
                             .clip(CircleShape)
                             .then(
                                 if (canSend) Modifier.background(ZuppyBrandBrush)
-                                else Modifier.background(Color(0xFF1B234A))
+                                else Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
                             )
                             .testTag("support_chat_send_button")
                     ) {
@@ -1301,7 +1301,7 @@ private fun SupportResolvedCard(
             .fillMaxWidth()
             .testTag("support_resolved_card"),
         shape = RoundedCornerShape(18.dp),
-        color = Color(0xFF131936),
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, ZuppyViolet.copy(alpha = 0.45f))
     ) {
         Column(
@@ -1385,7 +1385,7 @@ private fun SupportResolvedCard(
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(
                         1.dp,
-                        if (ticket.resolutionFeedback == "HELPFUL") ZuppyNeonBlue else ZuppyCardBorder
+                        if (ticket.resolutionFeedback == "HELPFUL") ZuppyNeonBlue else MaterialTheme.colorScheme.outlineVariant
                     ),
                     modifier = Modifier
                         .weight(1f)
@@ -1461,7 +1461,7 @@ private fun SupportMessageBubble(
                 .clip(bubbleShape)
                 .then(
                     if (isMine) Modifier.background(ZuppyBrandBrush)
-                    else Modifier.background(Color(0xFF1B234A))
+                    else Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
                 )
         ) {
             Column(
@@ -1567,8 +1567,8 @@ fun NewSupportTicketDialog(
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = Color(0xFF0F1430),
-            border = BorderStroke(1.dp, ZuppyCardBorder),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 20.dp)
@@ -1670,7 +1670,7 @@ fun NewSupportTicketDialog(
                                 .clip(RoundedCornerShape(999.dp))
                                 .then(
                                     if (selected) Modifier.background(ZuppyBrandBrush)
-                                    else Modifier.background(Color(0xFF171E40))
+                                    else Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
                                 )
                                 .clickable { category = key }
                                 .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -1711,11 +1711,11 @@ fun NewSupportTicketDialog(
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = ZuppyNeonBlue,
-                        unfocusedBorderColor = ZuppyCardBorder,
-                        focusedContainerColor = Color(0xFF141B3A),
-                        unfocusedContainerColor = Color(0xFF141B3A),
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
                         focusedLabelColor = ZuppyNeonBlue,
                         unfocusedLabelColor = ZuppyBlueGray
                     ),
@@ -1750,11 +1750,11 @@ fun NewSupportTicketDialog(
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = ZuppyNeonBlue,
-                        unfocusedBorderColor = ZuppyCardBorder,
-                        focusedContainerColor = Color(0xFF141B3A),
-                        unfocusedContainerColor = Color(0xFF141B3A),
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
                         focusedLabelColor = ZuppyNeonBlue,
                         unfocusedLabelColor = ZuppyBlueGray
                     ),
@@ -1767,8 +1767,8 @@ fun NewSupportTicketDialog(
                 if (attachmentDataUrl != null) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFF141B3A),
-                        border = BorderStroke(1.dp, ZuppyCardBorder),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -1811,7 +1811,7 @@ fun NewSupportTicketDialog(
                         },
                         enabled = !encodingAttachment,
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, ZuppyCardBorder),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -1824,7 +1824,7 @@ fun NewSupportTicketDialog(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Preparando imagem...", color = Color.White)
+                            Text("Preparando imagem...", color = MaterialTheme.colorScheme.onSurface)
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.AddPhotoAlternate,
@@ -1833,7 +1833,7 @@ fun NewSupportTicketDialog(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Anexar captura de tela", color = Color.White)
+                            Text("Anexar captura de tela", color = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }

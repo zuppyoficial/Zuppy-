@@ -142,7 +142,7 @@ fun ZuppyMediaImage(
                 contentScale = contentScale
             )
         } else {
-            Box(modifier = modifier.background(Color(0xFF151C3B)))
+            Box(modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant))
         }
     } else {
         val model: Any = drawableRes ?: mediaKey.ifBlank { R.drawable.img_cover_banner_1797739278034 }

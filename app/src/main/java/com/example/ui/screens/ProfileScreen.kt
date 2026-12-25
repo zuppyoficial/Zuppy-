@@ -322,7 +322,7 @@ fun ProfileScreen(
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = ZuppyDarkBg.copy(alpha = 0.78f),
-                            border = BorderStroke(1.dp, ZuppyCardBorder),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(10.dp)
@@ -502,7 +502,7 @@ fun ProfileScreen(
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, ZuppyCardBorder.copy(alpha = 0.85f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
                         tonalElevation = 1.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -520,7 +520,7 @@ fun ProfileScreen(
                             )
                             VerticalDivider(
                                 modifier = Modifier.height(30.dp),
-                                color = ZuppyCardBorder.copy(alpha = 0.7f)
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                             )
                             StatPill(
                                 value = "${profile.followersCount.coerceAtLeast(followersList.size.toLong())}",
@@ -531,7 +531,7 @@ fun ProfileScreen(
                             }
                             VerticalDivider(
                                 modifier = Modifier.height(30.dp),
-                                color = ZuppyCardBorder.copy(alpha = 0.7f)
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                             )
                             StatPill(
                                 value = "${profile.followingCount.coerceAtLeast(followingList.size.toLong())}",
@@ -582,7 +582,7 @@ fun ProfileScreen(
                                 OutlinedButton(
                                     onClick = { showQrDialog = true },
                                     shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, ZuppyCardBorder),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         containerColor = MaterialTheme.colorScheme.surface,
                                         contentColor = MaterialTheme.colorScheme.onSurface
@@ -603,7 +603,7 @@ fun ProfileScreen(
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
                                     color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, ZuppyCardBorder.copy(alpha = 0.85f)),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(
@@ -623,7 +623,7 @@ fun ProfileScreen(
                                             Surface(
                                                 shape = RoundedCornerShape(12.dp),
                                                 color = MaterialTheme.colorScheme.surfaceVariant,
-                                                border = BorderStroke(1.dp, ZuppyCardBorder.copy(alpha = 0.7f)),
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .minimumInteractiveComponentSize()
@@ -649,7 +649,7 @@ fun ProfileScreen(
                                             Surface(
                                                 shape = RoundedCornerShape(12.dp),
                                                 color = MaterialTheme.colorScheme.surfaceVariant,
-                                                border = BorderStroke(1.dp, ZuppyCardBorder.copy(alpha = 0.7f)),
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .minimumInteractiveComponentSize()
@@ -695,7 +695,7 @@ fun ProfileScreen(
                                 OutlinedButton(
                                     onClick = { viewModel.toggleFollow(profile, true) },
                                     shape = followShape,
-                                    border = BorderStroke(1.dp, ZuppyCardBorder),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         containerColor = MaterialTheme.colorScheme.surfaceVariant,
                                         contentColor = MaterialTheme.colorScheme.onSurface
@@ -730,7 +730,7 @@ fun ProfileScreen(
                                     onOpenMessages()
                                 },
                                 shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, ZuppyCardBorder),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = MaterialTheme.colorScheme.surface,
                                     contentColor = MaterialTheme.colorScheme.onSurface
@@ -760,7 +760,7 @@ fun ProfileScreen(
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
                                     color = if (active) ZuppyPink.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
-                                    border = BorderStroke(1.dp, if (active) ZuppyPink.copy(alpha = 0.45f) else ZuppyCardBorder),
+                                    border = BorderStroke(1.dp, if (active) ZuppyPink.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant),
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(999.dp))
@@ -831,7 +831,7 @@ fun ProfileScreen(
                                     Box(
                                         modifier = Modifier
                                             .size(62.dp)
-                                            .border(1.5.dp, ZuppyCardBorder, CircleShape)
+                                            .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                                             .clip(CircleShape)
                                             .background(MaterialTheme.colorScheme.surfaceVariant),
                                         contentAlignment = Alignment.Center
@@ -1163,7 +1163,7 @@ fun ProfileScreen(
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, ZuppyCardBorder),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1184,7 +1184,7 @@ fun ProfileScreen(
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, ZuppyCardBorder),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
                         .minimumInteractiveComponentSize()
@@ -1587,7 +1587,7 @@ private fun BannerPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = ZuppyDarkSurface
+        containerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
@@ -1615,7 +1615,7 @@ private fun BannerPickerSheet(
                     .fillMaxWidth()
                     .height(128.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .border(1.dp, ZuppyCardBorder, RoundedCornerShape(16.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
             ) {
                 ZuppyMediaImage(
                     mediaKey = currentCoverKey,
@@ -1709,7 +1709,7 @@ private fun BannerPickerSheet(
                                 .clip(RoundedCornerShape(14.dp))
                                 .border(
                                     width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) ZuppyPink else ZuppyCardBorder,
+                                    color = if (isSelected) ZuppyPink else MaterialTheme.colorScheme.outlineVariant,
                                     shape = RoundedCornerShape(14.dp)
                                 )
                         ) {

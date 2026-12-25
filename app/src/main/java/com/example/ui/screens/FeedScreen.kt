@@ -319,7 +319,7 @@ fun FeedScreen(
                             Surface(
                                 shape = pillShape,
                                 color = Color.Transparent,
-                                border = if (isPrimary) null else BorderStroke(1.dp, ZuppyCardBorder)
+                                border = if (isPrimary) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
@@ -390,7 +390,7 @@ fun FeedScreen(
                             Surface(
                                 shape = tabShape,
                                 color = Color.Transparent,
-                                border = if (selected) null else BorderStroke(1.dp, ZuppyCardBorder)
+                                border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             ) {
                                 Text(
                                     text = label,
@@ -907,7 +907,7 @@ fun PostCard(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = if (isPromoted) 1.dp else 0.85.dp,
-            color = if (isPromoted) ZuppyVioletSoft.copy(alpha = 0.42f) else ZuppyCardBorder.copy(alpha = 0.78f)
+            color = if (isPromoted) ZuppyVioletSoft.copy(alpha = 0.42f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f)
         ),
         tonalElevation = 1.dp
     ) {

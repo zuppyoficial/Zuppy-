@@ -223,3 +223,95 @@ private fun FloatingHeartItem(
         )
     }
 }
+
+@Immutable
+data class EmojiBurstEvent(
+    val id: Long,
+    val emoji: String,
+    val horizontalBias: Float = Random.nextFloat() * 0.5f + 0.25f,
+    val tiltDegrees: Float = Random.nextFloat() * 26f - 13f
+)
+
+/**
+ * Renders lightweight rising emoji bursts when a user taps a quick reaction in Stories.
+ */
+@Composable
+fun FloatingEmojiBurstOverlay(
+    events: List<EmojiBurstEvent>,
+    onEventFinished: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (events.isEmpty()) return
+
+    val density = LocalDensity.current
+    val riseDistancePx = with(density) { 210.dp.toPx() }
+    val baseSizePx = with(density) { 46.dp.toPx() }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val widthPx = with(density) { maxWidth.toPx() }
+        val heightPx = with(density) { maxHeight.toPx() }
+
+        events.forEach { event ->
+            key(event.id) {
+                FloatingEmojiItem(
+                    event = event,
+                    startX = (widthPx * event.horizontalBias - baseSizePx / 2f).coerceIn(0f, (widthPx - baseSizePx).coerceAtLeast(0f)),
+                    startY = (heightPx * 0.72f).coerceAtLeast(0f),
+                    riseDistancePx = riseDistancePx,
+                    onFinished = { onEventFinished(event.id) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingEmojiItem(
+    event: EmojiBurstEvent,
+    startX: Float,
+    startY: Float,
+    riseDistancePx: Float,
+    onFinished: () -> Unit
+) {
+    val density = LocalDensity.current
+    val swayPx = with(density) { 18.dp.toPx() }
+    val progress = remember(event.id) { Animatable(0f) }
+
+    LaunchedEffect(event.id) {
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 980, easing = FastOutSlowInEasing)
+        )
+        onFinished()
+    }
+
+    androidx.compose.material3.Text(
+        text = event.emoji,
+        fontSize = androidx.compose.ui.unit.TextUnit(40f, androidx.compose.ui.unit.TextUnitType.Sp),
+        modifier = Modifier
+            .offset {
+                val p = progress.value
+                val sway = sin(p * PI * 1.6).toFloat() * swayPx
+                IntOffset(
+                    x = (startX + sway).roundToInt(),
+                    y = (startY - p * riseDistancePx).roundToInt()
+                )
+            }
+            .graphicsLayer {
+                val p = progress.value
+                val scale = when {
+                    p < 0.16f -> 0.35f + (p / 0.16f) * 0.9f
+                    p < 0.30f -> 1.25f - ((p - 0.16f) / 0.14f) * 0.25f
+                    else -> 1f + (p - 0.3f) * 0.12f
+                }
+                scaleX = scale
+                scaleY = scale
+                rotationZ = event.tiltDegrees * (1f - p * 0.4f)
+                alpha = when {
+                    p < 0.10f -> p / 0.10f
+                    p > 0.62f -> ((1f - p) / 0.38f).coerceIn(0f, 1f)
+                    else -> 1f
+                }
+            }
+    )
+}

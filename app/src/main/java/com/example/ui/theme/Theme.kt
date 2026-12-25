@@ -1,14 +1,17 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
+import android.app.Activity
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 
 private val ZuppyDarkColorScheme = darkColorScheme(
     primary = ZuppyPink,
@@ -37,14 +40,14 @@ private val ZuppyDarkColorScheme = darkColorScheme(
 )
 
 private val ZuppyLightColorScheme = lightColorScheme(
-    primary = ZuppyCoral,
+    primary = Color(0xFFE11D62),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFFFE5EA),
-    onPrimaryContainer = Color(0xFF4D0014),
-    secondary = Color(0xFF008A7A),
+    primaryContainer = Color(0xFFFFE5EE),
+    onPrimaryContainer = Color(0xFF4D001C),
+    secondary = Color(0xFF0284C7),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFCFFAF3),
-    onSecondaryContainer = Color(0xFF002B26),
+    secondaryContainer = Color(0xFFE0F2FE),
+    onSecondaryContainer = Color(0xFF082F49),
     tertiary = ZuppyVioletDeep,
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFECE6FF),
@@ -57,7 +60,7 @@ private val ZuppyLightColorScheme = lightColorScheme(
     onSurfaceVariant = ZuppyLightOnSurfaceMuted,
     surfaceContainerHigh = ZuppyLightSurfaceHigh,
     outline = ZuppyLightOutline,
-    outlineVariant = Color(0xFFE6E0F8),
+    outlineVariant = Color(0xFFDFD8F5),
     error = Color(0xFFD32F2F),
     onError = Color.White
 )
@@ -79,6 +82,16 @@ fun ZuppyTheme(
         ZuppyDarkColorScheme
     } else {
         ZuppyLightColorScheme
+    }
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !darkTheme
+            controller.isAppearanceLightNavigationBars = !darkTheme
+        }
     }
 
     MaterialTheme(

@@ -8,6 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +44,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,6 +55,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -62,6 +68,8 @@ import com.example.ui.components.EmptyStateCard
 import com.example.data.VerificationBadgeType
 import com.example.data.buildVerifiedBadgeMap
 import com.example.ui.components.BadgeMeaningDialog
+import com.example.ui.components.FloatingHeartOverlay
+import com.example.ui.components.HeartBurstEvent
 import com.example.ui.components.MentionableText
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
@@ -157,7 +165,29 @@ fun ReelsScreen(
                         }
                     }
 
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    val heartBursts = remember(reel.id) { mutableStateListOf<HeartBurstEvent>() }
+                    var nextHeartId by remember(reel.id) { mutableLongStateOf(0L) }
+                    val haptic = LocalHapticFeedback.current
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(reel.id, isLiked) {
+                                detectTapGestures(
+                                    onDoubleTap = { tapOffset ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        nextHeartId += 1L
+                                        heartBursts.add(
+                                            HeartBurstEvent(
+                                                id = nextHeartId,
+                                                origin = tapOffset
+                                            )
+                                        )
+                                        if (!isLiked) viewModel.toggleLikeReel(reel)
+                                    }
+                                )
+                            }
+                    ) {
                         ZuppyMediaImage(
                             mediaKey = reel.mediaKey,
                             contentDescription = reel.caption,
@@ -361,6 +391,14 @@ fun ReelsScreen(
                                 }
                             }
                         }
+
+                        FloatingHeartOverlay(
+                            events = heartBursts,
+                            onEventFinished = { finishedId ->
+                                heartBursts.removeAll { it.id == finishedId }
+                            },
+                            modifier = Modifier.testTag("reel_heart_overlay_${reel.id}")
+                        )
                     }
                 }
             }

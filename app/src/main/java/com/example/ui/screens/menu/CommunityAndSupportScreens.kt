@@ -563,7 +563,7 @@ fun HelpSupportScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0E24))
+            .background(MaterialTheme.colorScheme.background)
             .navigationBarsPadding(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -586,11 +586,11 @@ fun HelpSupportScreen(
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = ZuppyNeonBlue,
-                    unfocusedBorderColor = ZuppyCardBorder,
-                    focusedContainerColor = Color(0xFF131936),
-                    unfocusedContainerColor = Color(0xFF131936),
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -604,8 +604,8 @@ fun HelpSupportScreen(
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFF131936),
-                    border = BorderStroke(1.dp, ZuppyCardBorder),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -620,8 +620,8 @@ fun HelpSupportScreen(
             item {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = Color(0xFF131936),
-                    border = BorderStroke(1.dp, ZuppyCardBorder),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column {
@@ -676,7 +676,7 @@ fun HelpSupportScreen(
                                 }
                             }
                             if (idx < filteredFaqs.lastIndex) {
-                                HorizontalDivider(color = ZuppyCardBorder)
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             }
                         }
                     }
@@ -688,10 +688,10 @@ fun HelpSupportScreen(
         item {
             Surface(
                 shape = RoundedCornerShape(22.dp),
-                color = Color(0xFF131936),
+                color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(
                     width = if (unreadSupportCount > 0) 1.5.dp else 1.dp,
-                    color = if (unreadSupportCount > 0) ZuppyPink else ZuppyCardBorder
+                    color = if (unreadSupportCount > 0) ZuppyPink else MaterialTheme.colorScheme.outlineVariant
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -750,7 +750,7 @@ fun HelpSupportScreen(
                     if (openTicket != null) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFF192146),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             border = BorderStroke(
                                 width = 1.dp,
                                 color = if (openTicket.unreadByUser) ZuppyPink.copy(alpha = 0.7f) else ZuppyNeonBlue.copy(alpha = 0.35f)
@@ -859,7 +859,7 @@ fun HelpSupportScreen(
                     accent = ZuppyNeonBlue,
                     onClick = onOpenTerms
                 )
-                HorizontalDivider(color = ZuppyCardBorder)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 MenuNavRow(
                     icon = Icons.Rounded.PrivacyTip,
                     title = "Política de Privacidade",
@@ -867,7 +867,7 @@ fun HelpSupportScreen(
                     accent = ZuppyViolet,
                     onClick = onOpenPrivacy
                 )
-                HorizontalDivider(color = ZuppyCardBorder)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 MenuNavRow(
                     icon = Icons.Rounded.Gavel,
                     title = "Diretrizes da Comunidade",
@@ -875,7 +875,7 @@ fun HelpSupportScreen(
                     accent = ZuppyPink,
                     onClick = onOpenGuidelines
                 )
-                HorizontalDivider(color = ZuppyCardBorder)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 MenuNavRow(
                     icon = Icons.Rounded.Security,
                     title = "Segurança",

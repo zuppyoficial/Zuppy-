@@ -212,7 +212,7 @@ fun DiscoverScreen(
                         focusedContainerColor = MaterialTheme.colorScheme.surface,
                         unfocusedContainerColor = MaterialTheme.colorScheme.surface,
                         focusedBorderColor = ZuppyVioletSoft,
-                        unfocusedBorderColor = ZuppyCardBorder,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
                         cursorColor = ZuppyPink
                     ),
                     modifier = Modifier
@@ -301,7 +301,7 @@ fun DiscoverScreen(
                                         Surface(
                                             shape = chipShape,
                                             color = Color.Transparent,
-                                            border = if (active) null else BorderStroke(1.dp, ZuppyCardBorder)
+                                            border = if (active) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                         ) {
                                             Text(
                                                 text = "#$tag",
@@ -536,7 +536,7 @@ private fun DiscoverFilterPill(
             Surface(
                 shape = pillShape,
                 color = Color.Transparent,
-                border = if (selected) null else BorderStroke(1.dp, ZuppyCardBorder)
+                border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Text(
                     text = label,
@@ -569,7 +569,7 @@ private fun CreatorRecommendationCard(
     Surface(
         shape = cardShape,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, ZuppyCardBorder.copy(alpha = 0.85f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
         tonalElevation = 1.dp,
         modifier = Modifier
             .width(154.dp)
@@ -629,7 +629,7 @@ private fun CreatorRecommendationCard(
                         OutlinedButton(
                             onClick = onToggleFollow,
                             shape = btnShape,
-                            border = BorderStroke(1.dp, ZuppyCardBorder),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .fillMaxWidth()

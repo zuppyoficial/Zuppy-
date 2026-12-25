@@ -216,14 +216,14 @@ fun ZuppyApp() {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(ZuppyDarkBg),
+                .background(MaterialTheme.colorScheme.background),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = "Zuppy",
                 style = MaterialTheme.typography.displayMedium.copy(
                     fontWeight = FontWeight.ExtraBold,
-                    color = ZuppyNeonBlue
+                    color = MaterialTheme.colorScheme.secondary
                 )
             )
         }
@@ -1038,13 +1038,13 @@ private fun ZuppyAuthenticatedShell(
                 },
                 bottomBar = {
                     if (!useRail && !showFullMenu && !showAdmin && !isInsideDirectChat) {
-                        Column(modifier = Modifier.background(Color(0xFF0E132E))) {
+                        Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                             HorizontalDivider(
                                 thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
                             )
                             NavigationBar(
-                                containerColor = Color(0xFF0E132E),
+                                containerColor = MaterialTheme.colorScheme.surface,
                                 tonalElevation = 0.dp,
                                 windowInsets = WindowInsets.navigationBars
                             ) {
@@ -1059,9 +1059,9 @@ private fun ZuppyAuthenticatedShell(
                                         },
                                         colors = NavigationBarItemDefaults.colors(
                                             selectedIconColor = Color.White,
-                                            selectedTextColor = ZuppyPink,
-                                            unselectedIconColor = ZuppyBlueGray,
-                                            unselectedTextColor = ZuppyBlueGray,
+                                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                             indicatorColor = Color.Transparent
                                         ),
                                         icon = {
@@ -1127,7 +1127,7 @@ private fun ZuppyAuthenticatedShell(
                     if (useRail && !showAdmin && !isInsideDirectChat) {
                         NavigationRail(
                             modifier = Modifier.fillMaxHeight(),
-                            containerColor = Color(0xFF0E132E)
+                            containerColor = MaterialTheme.colorScheme.surface
                         ) {
                             ZuppyDest.entries.forEach { dest ->
                                 val selected = !showNotifications && !showAdmin && !showVerification &&
@@ -1140,9 +1140,9 @@ private fun ZuppyAuthenticatedShell(
                                     },
                                     colors = NavigationRailItemDefaults.colors(
                                         selectedIconColor = Color.White,
-                                        selectedTextColor = ZuppyPink,
-                                        unselectedIconColor = ZuppyBlueGray,
-                                        unselectedTextColor = ZuppyBlueGray,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                         indicatorColor = Color.Transparent
                                     ),
                                     icon = {

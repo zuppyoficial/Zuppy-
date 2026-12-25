@@ -326,8 +326,8 @@ fun MessagesScreen(
             val canCopy = msg.text.isNotBlank() && msg.messageType in setOf("TEXT", "STICKER", "POST_SHARE")
             AlertDialog(
                 onDismissRequest = { messageForActions = null },
-                containerColor = Color(0xFF101530),
-                title = { Text("Opções da mensagem", fontWeight = FontWeight.Bold, color = Color.White) },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = { Text("Opções da mensagem", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -340,7 +340,7 @@ fun MessagesScreen(
                         )
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = Color(0xFF182046),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -355,13 +355,13 @@ fun MessagesScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null, tint = ZuppyNeonBlue)
-                                Text("Responder mensagem", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                                Text("Responder mensagem", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                             }
                         }
                         if (canCopy) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFF182046),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
@@ -377,7 +377,7 @@ fun MessagesScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = ZuppyViolet)
-                                    Text("Copiar texto", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                                    Text("Copiar texto", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                                 }
                             }
                         }
@@ -662,7 +662,7 @@ fun MessagesScreen(
                             focusedContainerColor = MaterialTheme.colorScheme.surface,
                             unfocusedContainerColor = MaterialTheme.colorScheme.surface,
                             focusedBorderColor = ZuppyVioletSoft,
-                            unfocusedBorderColor = ZuppyCardBorder,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
                             cursorColor = ZuppyPink
                         ),
                         modifier = Modifier
@@ -732,7 +732,7 @@ fun MessagesScreen(
                         color = if (unread) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
                         border = BorderStroke(
                             width = 0.85.dp,
-                            color = if (unread) ZuppyPink.copy(alpha = 0.34f) else ZuppyCardBorder.copy(alpha = 0.65f)
+                            color = if (unread) ZuppyPink.copy(alpha = 0.34f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
                         )
                     ) {
                         Row(
@@ -938,8 +938,8 @@ private fun SharedChatMediaDialog(
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = Color(0xFF0F1430),
-            border = BorderStroke(1.dp, ZuppyCardBorder),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 24.dp)
@@ -1122,15 +1122,15 @@ private fun ChatConversationView(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0E24))
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
     ) {
         // Single Conversation Header
         Surface(
-            color = Color(0xFF0E132E),
-            border = BorderStroke(0.5.dp, ZuppyCardBorder)
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Row(
                 modifier = Modifier
@@ -1220,10 +1220,10 @@ private fun ChatConversationView(
                     DropdownMenu(
                         expanded = showMoreMenu,
                         onDismissRequest = { showMoreMenu = false },
-                        containerColor = Color(0xFF131936)
+                        containerColor = MaterialTheme.colorScheme.surface
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Ver perfil", color = Color.White) },
+                            text = { Text("Ver perfil", color = MaterialTheme.colorScheme.onSurface) },
                             leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null, tint = ZuppyNeonBlue) },
                             onClick = {
                                 showMoreMenu = false
@@ -1232,7 +1232,7 @@ private fun ChatConversationView(
                             modifier = Modifier.testTag("chat_view_profile_option")
                         )
                         DropdownMenuItem(
-                            text = { Text("Buscar na conversa", color = Color.White) },
+                            text = { Text("Buscar na conversa", color = MaterialTheme.colorScheme.onSurface) },
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = ZuppyViolet) },
                             onClick = {
                                 showMoreMenu = false
@@ -1242,7 +1242,7 @@ private fun ChatConversationView(
                             modifier = Modifier.testTag("chat_search_option")
                         )
                         DropdownMenuItem(
-                            text = { Text("Mídia compartilhada", color = Color.White) },
+                            text = { Text("Mídia compartilhada", color = MaterialTheme.colorScheme.onSurface) },
                             leadingIcon = { Icon(Icons.Rounded.Collections, contentDescription = null, tint = ZuppyNeonBlue) },
                             onClick = {
                                 showMoreMenu = false
@@ -1250,9 +1250,9 @@ private fun ChatConversationView(
                             },
                             modifier = Modifier.testTag("chat_shared_media_option")
                         )
-                        HorizontalDivider(color = ZuppyCardBorder)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         DropdownMenuItem(
-                            text = { Text(if (isBlocked) "Desbloquear usuário" else "Bloquear usuário", color = Color.White) },
+                            text = { Text(if (isBlocked) "Desbloquear usuário" else "Bloquear usuário", color = MaterialTheme.colorScheme.onSurface) },
                             leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null, tint = ZuppyPink) },
                             onClick = {
                                 showMoreMenu = false
@@ -1261,7 +1261,7 @@ private fun ChatConversationView(
                             modifier = Modifier.testTag("chat_block_user_option")
                         )
                         DropdownMenuItem(
-                            text = { Text("Denunciar conversa", color = Color.White) },
+                            text = { Text("Denunciar conversa", color = MaterialTheme.colorScheme.onSurface) },
                             leadingIcon = { Icon(Icons.Rounded.Flag, contentDescription = null, tint = ZuppyCoral) },
                             onClick = {
                                 showMoreMenu = false
@@ -1270,7 +1270,7 @@ private fun ChatConversationView(
                             modifier = Modifier.testTag("chat_report_conversation_option")
                         )
                         DropdownMenuItem(
-                            text = { Text("Falar com o Suporte", color = Color.White) },
+                            text = { Text("Falar com o Suporte", color = MaterialTheme.colorScheme.onSurface) },
                             leadingIcon = { Icon(Icons.Rounded.SupportAgent, contentDescription = null, tint = ZuppyNeonBlue) },
                             onClick = {
                                 showMoreMenu = false
@@ -1286,8 +1286,8 @@ private fun ChatConversationView(
         // In-chat Search Bar
         AnimatedVisibility(visible = showSearchBar) {
             Surface(
-                color = Color(0xFF101634),
-                border = BorderStroke(0.5.dp, ZuppyCardBorder),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1306,11 +1306,11 @@ private fun ChatConversationView(
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = ZuppyNeonBlue,
-                            unfocusedBorderColor = ZuppyCardBorder,
-                            focusedContainerColor = Color(0xFF161D42),
-                            unfocusedContainerColor = Color(0xFF161D42),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -1395,7 +1395,7 @@ private fun ChatConversationView(
                                 listOf("Olá! Tudo bem?", "Vi sua publicação!", "Vamos conversar?").forEach { starter ->
                                     Surface(
                                         shape = RoundedCornerShape(999.dp),
-                                        color = Color(0xFF171E40),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
                                         border = BorderStroke(1.dp, ZuppyNeonBlue.copy(alpha = 0.45f)),
                                         modifier = Modifier
                                             .minimumInteractiveComponentSize()
@@ -1441,8 +1441,8 @@ private fun ChatConversationView(
                                     ) {
                                         Surface(
                                             shape = RoundedCornerShape(999.dp),
-                                            color = Color(0xFF161D40),
-                                            border = BorderStroke(0.5.dp, ZuppyCardBorder)
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
                                         ) {
                                             Text(
                                                 text = item.label,
@@ -1478,9 +1478,9 @@ private fun ChatConversationView(
                                                 .then(
                                                     when {
                                                         msg.hiddenByAdmin -> Modifier.background(ZuppyCoral.copy(alpha = 0.14f))
-                                                        msg.deleted -> Modifier.background(Color(0xFF151C3A))
+                                                        msg.deleted -> Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
                                                         useGradient -> Modifier.background(ZuppyBrandBrush)
-                                                        else -> Modifier.background(Color(0xFF1B234A))
+                                                        else -> Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
                                                     }
                                                 )
                                                 .combinedClickable(
@@ -1525,7 +1525,7 @@ private fun ChatConversationView(
                                                     if (msg.replyToText.isNotBlank()) {
                                                         Surface(
                                                             shape = RoundedCornerShape(8.dp),
-                                                            color = if (isMine) Color.Black.copy(alpha = 0.2f) else Color(0xFF121836),
+                                                            color = if (isMine) Color.Black.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
                                                             modifier = Modifier
                                                                 .fillMaxWidth()
                                                                 .padding(bottom = 6.dp)
@@ -1603,7 +1603,7 @@ private fun ChatConversationView(
                                                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                                                 Surface(
                                                                     shape = RoundedCornerShape(12.dp),
-                                                                    color = if (isMine) Color.Black.copy(alpha = 0.18f) else Color(0xFF121836)
+                                                                    color = if (isMine) Color.Black.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant
                                                                 ) {
                                                                     Column(
                                                                         modifier = Modifier.padding(8.dp),
@@ -1715,8 +1715,8 @@ private fun ChatConversationView(
         AnimatedVisibility(visible = replyingTo != null && !isBlocked) {
             replyingTo?.let { rep ->
                 Surface(
-                    color = Color(0xFF131936),
-                    border = BorderStroke(0.5.dp, ZuppyCardBorder),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1753,14 +1753,14 @@ private fun ChatConversationView(
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF101530))
+                    .background(MaterialTheme.colorScheme.surface)
                     .padding(vertical = 8.dp, horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(listOf("🦊", "🔥", "💜", "😂", "✨", "🎉", "🚀", "👏", "💙", "😍")) { sticker ->
                     Surface(
                         shape = CircleShape,
-                        color = Color(0xFF192146),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier
                             .size(48.dp)
                             .clickable {
@@ -1777,10 +1777,10 @@ private fun ChatConversationView(
         }
 
         // Blocked Banner OR Recording Bar OR Composer (flush at bottom above keyboard!)
-        HorizontalDivider(color = ZuppyCardBorder)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         if (isBlocked) {
             Surface(
-                color = Color(0xFF1A142D),
+                color = MaterialTheme.colorScheme.errorContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1801,7 +1801,7 @@ private fun ChatConversationView(
                 }
             }
         } else if (isRecording) {
-            Surface(color = Color(0xFF0E132E)) {
+            Surface(color = MaterialTheme.colorScheme.surface) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1843,7 +1843,7 @@ private fun ChatConversationView(
                 }
             }
         } else {
-            Surface(color = Color(0xFF0E132E)) {
+            Surface(color = MaterialTheme.colorScheme.surface) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1878,11 +1878,11 @@ private fun ChatConversationView(
                         shape = RoundedCornerShape(22.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = ZuppyNeonBlue,
-                            unfocusedBorderColor = ZuppyCardBorder,
-                            focusedContainerColor = Color(0xFF141B3A),
-                            unfocusedContainerColor = Color(0xFF141B3A),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                         ),
                         modifier = Modifier
                             .weight(1f)
