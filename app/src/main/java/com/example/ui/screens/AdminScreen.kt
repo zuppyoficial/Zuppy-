@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -100,8 +101,11 @@ import com.example.data.AdminCommentItem
 import com.example.data.AdminPeriod
 import com.example.data.AdminPermission
 import com.example.data.AdminRole
+import com.example.data.CreatorMonetizationAccount
 import com.example.data.LegalDocument
 import com.example.data.ModerationAppeal
+import com.example.data.MonetizationAppeal
+import com.example.data.PayoutRequest
 import com.example.data.Post
 import com.example.data.Reel
 import com.example.data.SafetyReport
@@ -131,6 +135,7 @@ private enum class AdminTabKey(
     REPORTS("Moderação", "Denúncias", Icons.Rounded.Flag),
     SUPPORT("Moderação", "Central de Ajuda", Icons.Rounded.SupportAgent),
     SEALS("Moderação", "Selos e Verificação", Icons.Rounded.Verified),
+    MONETIZATION("Moderação", "Monetização", Icons.Rounded.MonetizationOn),
     USERS("Moderação", "Usuários", Icons.Rounded.Group),
     APPEALS("Moderação", "Apelações", Icons.Rounded.Gavel),
     POSTS("Moderação", "Publicações", Icons.Rounded.GridView),
@@ -203,6 +208,20 @@ fun AdminScreen(
     val announcements = (announcementsState as? UiState.Success)?.data.orEmpty()
     val appeals = (adminAppealsState as? UiState.Success)?.data.orEmpty()
     val pendingAppealsCount = remember(appeals) { appeals.count { it.status == "PENDING" } }
+    val mzConfig by viewModel.monetizationConfigState.collectAsStateWithLifecycle()
+    val mzAccounts by viewModel.adminMonetizationAccountsState.collectAsStateWithLifecycle()
+    val mzPayouts by viewModel.adminPayoutRequestsState.collectAsStateWithLifecycle()
+    val mzAppeals by viewModel.adminMonetizationAppealsState.collectAsStateWithLifecycle()
+    val mzViewEvents by viewModel.adminMonetizationViewEventsState.collectAsStateWithLifecycle()
+    val pendingMzCount = remember(mzAccounts, mzPayouts, mzAppeals) {
+        mzAccounts.count { it.status == "PENDING" } +
+            mzPayouts.count { it.status == "PENDING" || it.status == "APPROVED" } +
+            mzAppeals.count { it.status == "PENDING" }
+    }
+    var mzSubTab by remember { mutableStateOf("REPORTS") }
+    var mzStatusDialogTarget by remember { mutableStateOf<Pair<CreatorMonetizationAccount, String>?>(null) }
+    var mzPayoutDialogTarget by remember { mutableStateOf<Pair<PayoutRequest, String>?>(null) }
+    var mzAppealDialogTarget by remember { mutableStateOf<Pair<MonetizationAppeal, Boolean>?>(null) }
 
     val canUsers = currentAdmin?.hasPermission(AdminPermission.MANAGE_USERS) == true
     val canReports = currentAdmin?.hasPermission(AdminPermission.MANAGE_REPORTS) == true
@@ -314,7 +333,7 @@ fun AdminScreen(
 
     val navItems = remember(
         canStats, canReports, canSeals, canUsers, isPrincipal, canPosts,
-        canStoriesReels, canComments, canAudit, pendingReportsCount, pendingSeals.size, pendingSupportCount, pendingAppealsCount, totalAlerts
+        canStoriesReels, canComments, canAudit, pendingReportsCount, pendingSeals.size, pendingMzCount, pendingSupportCount, pendingAppealsCount, totalAlerts
     ) {
         buildList {
             if (canStats) {
@@ -325,6 +344,7 @@ fun AdminScreen(
             if (canReports) add(AdminNavItem(AdminTabKey.REPORTS, pendingReportsCount))
             add(AdminNavItem(AdminTabKey.SUPPORT, pendingSupportCount))
             if (canSeals) add(AdminNavItem(AdminTabKey.SEALS, pendingSeals.size))
+            if (isPrincipal || canSeals || canUsers) add(AdminNavItem(AdminTabKey.MONETIZATION, pendingMzCount))
             if (canUsers || isPrincipal) {
                 add(AdminNavItem(AdminTabKey.USERS))
                 add(AdminNavItem(AdminTabKey.APPEALS, pendingAppealsCount))
@@ -882,6 +902,33 @@ fun AdminScreen(
                             onOpenHistory = { historyRequest = it }
                         )
 
+                        AdminTabKey.MONETIZATION -> adminMonetizationTab(
+                            isPrincipal = isPrincipal,
+                            config = mzConfig,
+                            accounts = mzAccounts,
+                            payoutRequests = mzPayouts,
+                            appeals = mzAppeals,
+                            viewEvents = mzViewEvents,
+                            subTab = mzSubTab,
+                            onSelectSubTab = { mzSubTab = it },
+                            onSaveConfig = { viewModel.adminSaveMonetizationConfig(it) },
+                            onUpdateCreatorStatus = { acc, st, reason ->
+                                viewModel.adminUpdateCreatorMonetizationStatus(acc, st, reason)
+                            },
+                            onSyncCreatorMetrics = { acc ->
+                                viewModel.adminSyncCreatorMonetizationMetrics(acc)
+                            },
+                            onOpenPayoutAction = { req, newStatus ->
+                                mzPayoutDialogTarget = req to newStatus
+                            },
+                            onOpenAppealReview = { ap, approve ->
+                                mzAppealDialogTarget = ap to approve
+                            },
+                            onOpenStatusReasonDialog = { acc, newStatus ->
+                                mzStatusDialogTarget = acc to newStatus
+                            }
+                        )
+
                         AdminTabKey.USERS -> adminUsersManagementTab(
                             users = users,
                             userEmails = adminUserEmails,
@@ -1373,6 +1420,56 @@ fun AdminScreen(
                     viewModel.adminLogModerationReview(log.targetType, log.targetId, log.action, note) {
                         reviewLogTarget = null
                     }
+                }
+            )
+        }
+
+        mzStatusDialogTarget?.let { (acc, newStatus) ->
+            val label = if (newStatus == "DEMONETIZED") "Desmonetizar" else "Suspender"
+            AdminMonetizationReasonDialog(
+                title = "$label @${acc.handle.ifBlank { acc.displayName }}",
+                hint = "Motivo visível ao criador",
+                confirmLabel = label,
+                onDismiss = { mzStatusDialogTarget = null },
+                onConfirm = { note, _ ->
+                    viewModel.adminUpdateCreatorMonetizationStatus(
+                        acc,
+                        newStatus,
+                        note.ifBlank { "Restrição aplicada pela moderação Zuppy." }
+                    )
+                    mzStatusDialogTarget = null
+                }
+            )
+        }
+
+        mzPayoutDialogTarget?.let { (req, newStatus) ->
+            val title = when (newStatus) {
+                "PAID" -> "Confirmar pagamento Pix"
+                "APPROVED" -> "Aprovar saque"
+                else -> "Recusar saque"
+            }
+            AdminMonetizationReasonDialog(
+                title = title,
+                hint = "Observação para o criador",
+                showReceiptField = newStatus == "PAID",
+                confirmLabel = if (newStatus == "PAID") "Marcar pago" else "Confirmar",
+                onDismiss = { mzPayoutDialogTarget = null },
+                onConfirm = { note, receipt ->
+                    viewModel.adminProcessPayoutRequest(req, newStatus, note, receipt)
+                    mzPayoutDialogTarget = null
+                }
+            )
+        }
+
+        mzAppealDialogTarget?.let { (ap, approve) ->
+            AdminMonetizationReasonDialog(
+                title = if (approve) "Aprovar recurso" else "Recusar recurso",
+                hint = "Resposta para @${ap.creatorHandle}",
+                confirmLabel = if (approve) "Aprovar e reativar" else "Recusar",
+                onDismiss = { mzAppealDialogTarget = null },
+                onConfirm = { note, _ ->
+                    viewModel.adminReviewMonetizationAppeal(ap, approve, note)
+                    mzAppealDialogTarget = null
                 }
             )
         }

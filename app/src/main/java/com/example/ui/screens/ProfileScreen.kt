@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PushPin
@@ -151,6 +152,7 @@ fun ProfileScreen(
     onBack: (() -> Unit)? = null,
     onOpenAdmin: () -> Unit,
     onOpenVerification: () -> Unit,
+    onOpenMonetization: () -> Unit = {},
     onOpenMenu: () -> Unit = {},
     onSwitchAccount: () -> Unit = {},
     onOpenStory: (Story) -> Unit,
@@ -169,6 +171,7 @@ fun ProfileScreen(
     val userSettingsState by viewModel.userSettingsState.collectAsStateWithLifecycle()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val pendingAdminInvite by viewModel.pendingAdminInvite.collectAsStateWithLifecycle()
+    val myMonetizationAccount by viewModel.myMonetizationAccountState.collectAsStateWithLifecycle()
     val canSeeAdmin = isAdmin || pendingAdminInvite != null
 
     val uid = targetUid ?: viewModel.currentUserId
@@ -595,6 +598,56 @@ fun ProfileScreen(
                                     Icon(Icons.Rounded.QrCode2, "QR Code do perfil", tint = ZuppyNeonBlue, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("QR Code", maxLines = 1)
+                                }
+                            }
+
+                            // Monetização button exclusively on own profile for approved (or restricted to appeal) creators
+                            if (myMonetizationAccount?.isApproved == true || myMonetizationAccount?.isRestricted == true) {
+                                val restricted = myMonetizationAccount?.isRestricted == true
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (restricted) MzPink.copy(alpha = 0.16f) else MzNavyCard,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (restricted) MzPink.copy(alpha = 0.65f) else MzNeonBlue.copy(alpha = 0.55f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { onOpenMonetization() }
+                                        .testTag("profile_monetization_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MonetizationOn,
+                                            contentDescription = "Monetização",
+                                            tint = if (restricted) MzPink else MzNeonBlue,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (restricted) "Monetização restrita — recorrer" else "Monetização",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White
+                                            )
+                                            Text(
+                                                text = if (restricted) "Veja o aviso de desmonetização e envie recurso"
+                                                else "Ganhos, saldo, histórico e saques Pix",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MzMuted
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = if (restricted) MzPink else MzNeonBlue
+                                        )
+                                    }
                                 }
                             }
 

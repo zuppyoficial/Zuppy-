@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Schedule
@@ -79,6 +80,7 @@ fun ZuppyMenuScreen(
     onOpenNotifications: () -> Unit,
     onOpenAdmin: () -> Unit,
     onOpenVerification: () -> Unit,
+    onOpenMonetization: () -> Unit = {},
     onSwitchAccount: () -> Unit = {},
     onOpenUserProfile: (String) -> Unit = {}
 ) {
@@ -112,6 +114,7 @@ fun ZuppyMenuScreen(
     val pendingSupportTicketId by viewModel.pendingSupportTicketId.collectAsStateWithLifecycle()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val pendingAdminInvite by viewModel.pendingAdminInvite.collectAsStateWithLifecycle()
+    val myMonetizationAccount by viewModel.myMonetizationAccountState.collectAsStateWithLifecycle()
     val canSeeAdmin = isAdmin || pendingAdminInvite != null
     val unreadSupportCount = (supportTicketsState as? UiState.Success)?.data.orEmpty().count { it.unreadByUser }
 
@@ -225,6 +228,21 @@ fun ZuppyMenuScreen(
                                 accent = ZuppyMint,
                                 tag = "menu_orders_payments",
                                 onClick = { navigateTo(ZuppyMenuRoute.ORDERS_PAYMENTS) }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            val mzSubtitle = when {
+                                myMonetizationAccount?.isApproved == true -> "Ganhos, saldo, histórico e saques Pix"
+                                myMonetizationAccount?.isRestricted == true -> "Aviso de desmonetização e recurso"
+                                myMonetizationAccount?.isPending == true -> "Solicitação em análise pela equipe"
+                                else -> "Requisitos e elegibilidade para criadores"
+                            }
+                            MenuNavRow(
+                                icon = Icons.Rounded.MonetizationOn,
+                                title = "Monetização",
+                                subtitle = mzSubtitle,
+                                accent = if (myMonetizationAccount?.isRestricted == true) ZuppyCoral else ZuppyMint,
+                                tag = "menu_monetization",
+                                onClick = onOpenMonetization
                             )
                         }
                     }

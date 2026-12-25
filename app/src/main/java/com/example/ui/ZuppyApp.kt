@@ -115,6 +115,7 @@ import com.example.data.DefaultLegalDocuments
 import com.example.data.LegalDocument
 import com.example.data.LegalPolicyRules
 import com.example.data.LegalRepository
+import com.example.data.MonetizationRepository
 import com.example.data.Story
 import com.example.data.UiState
 import com.example.data.ZuppyRepository
@@ -140,6 +141,7 @@ import com.example.ui.screens.CreateContentSheet
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.FeedScreen
 import com.example.ui.screens.MessagesScreen
+import com.example.ui.screens.MonetizationScreen
 import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.OnboardingProfileScreen
 import com.example.ui.screens.ProfileScreen
@@ -273,7 +275,7 @@ private fun ZuppyAuthenticatedShell(
         key = user.uid,
         factory = viewModelFactory {
             initializer {
-                ZuppyViewModel(ZuppyRepository(db), user, LegalRepository(db, auth))
+                ZuppyViewModel(ZuppyRepository(db), user, LegalRepository(db, auth), MonetizationRepository(auth, db))
             }
         }
     )
@@ -366,6 +368,7 @@ private fun ZuppyAuthenticatedShell(
     var showNotifications by remember { mutableStateOf(false) }
     var showAdmin by remember { mutableStateOf(false) }
     var showVerification by remember { mutableStateOf(false) }
+    var showMonetization by remember { mutableStateOf(false) }
     var showFullMenu by remember { mutableStateOf(false) }
     var showBrandIconSheet by remember { mutableStateOf(false) }
     var showCreateSheet by remember { mutableStateOf(false) }
@@ -506,6 +509,7 @@ private fun ZuppyAuthenticatedShell(
         showNotifications = false
         showAdmin = false
         showVerification = false
+        showMonetization = false
         showFullMenu = false
         vm.selectProfile(null)
     }
@@ -514,6 +518,8 @@ private fun ZuppyAuthenticatedShell(
         BackHandler { scope.launch { drawerState.close() } }
     } else if (showFullMenu) {
         // Handled by ZuppyMenuScreen internal BackHandler stack
+    } else if (showMonetization) {
+        BackHandler { showMonetization = false }
     } else if (showVerification) {
         BackHandler { showVerification = false }
     } else if (showAdmin) {
@@ -1233,6 +1239,10 @@ private fun ZuppyAuthenticatedShell(
                                     closeOverlays()
                                     showVerification = true
                                 },
+                                onOpenMonetization = {
+                                    closeOverlays()
+                                    showMonetization = true
+                                },
                                 onSwitchAccount = {
                                     switchAccountError = null
                                     showAccountSwitcher = true
@@ -1240,6 +1250,14 @@ private fun ZuppyAuthenticatedShell(
                                 onOpenUserProfile = { uid ->
                                     closeOverlays()
                                     vm.selectProfile(uid)
+                                }
+                            )
+                            showMonetization -> MonetizationScreen(
+                                viewModel = vm,
+                                onBack = { showMonetization = false },
+                                onOpenVerification = {
+                                    showMonetization = false
+                                    showVerification = true
                                 }
                             )
                             showVerification -> VerificationStationScreen(
@@ -1301,6 +1319,10 @@ private fun ZuppyAuthenticatedShell(
                                     vm.selectProfile(null)
                                     showVerification = true
                                 },
+                                onOpenMonetization = {
+                                    vm.selectProfile(null)
+                                    showMonetization = true
+                                },
                                 onOpenMenu = {
                                     closeOverlays()
                                     showFullMenu = true
@@ -1355,6 +1377,7 @@ private fun ZuppyAuthenticatedShell(
                                     targetUid = null,
                                     onOpenAdmin = { showAdmin = true },
                                     onOpenVerification = { showVerification = true },
+                                    onOpenMonetization = { showMonetization = true },
                                     onOpenMenu = {
                                         closeOverlays()
                                         showFullMenu = true

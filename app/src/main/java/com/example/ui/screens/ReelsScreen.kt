@@ -89,6 +89,7 @@ fun ReelsScreen(
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
     val followsState by viewModel.followsState.collectAsStateWithLifecycle()
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
+    val monetizationConfig by viewModel.monetizationConfigState.collectAsStateWithLifecycle()
 
     val follows = (followsState as? UiState.Success)?.data.orEmpty()
     val users = (usersState as? UiState.Success)?.data.orEmpty()
@@ -159,9 +160,14 @@ fun ReelsScreen(
                     }
                     val targetProfile = users.firstOrNull { it.uid == reel.authorId }
 
-                    LaunchedEffect(reel.id, pagerState.currentPage) {
+                    LaunchedEffect(reel.id, pagerState.currentPage, monetizationConfig.minWatchSeconds) {
                         if (pagerState.currentPage == page) {
                             viewModel.markReelViewed(reel.id)
+                            val watchSec = monetizationConfig.minWatchSeconds.coerceAtLeast(3)
+                            kotlinx.coroutines.delay(watchSec * 1000L)
+                            if (pagerState.currentPage == page) {
+                                viewModel.recordZuppyVideoView(reel, watchSec)
+                            }
                         }
                     }
 

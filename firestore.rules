@@ -1321,5 +1321,241 @@ service cloud.firestore {
 
       allow delete: if isSuperAdmin() && isValidId(appealId);
     }
+
+    // --- Creator Monetization (zero-trust financial & antifraud rules) ---
+
+    function isValidMonetizationConfig(data) {
+      return data.programEnabled is bool
+        && data.ratePerViewCents is int && data.ratePerViewCents >= 1 && data.ratePerViewCents <= 500
+        && data.minFollowers is int && data.minFollowers >= 0 && data.minFollowers <= 10000000
+        && data.minAgeYears is int && data.minAgeYears >= 13 && data.minAgeYears <= 99
+        && data.minWithdrawalCents is int && data.minWithdrawalCents >= 100 && data.minWithdrawalCents <= 10000000
+        && data.minWatchSeconds is int && data.minWatchSeconds >= 3 && data.minWatchSeconds <= 180
+        && data.maxValidViewsPerUserPerVideoDay is int && data.maxValidViewsPerUserPerVideoDay >= 1 && data.maxValidViewsPerUserPerVideoDay <= 10
+        && data.maxValidViewsPerCreatorPerDay is int && data.maxValidViewsPerCreatorPerDay >= 10 && data.maxValidViewsPerCreatorPerDay <= 1000000
+        && data.maxRiskScoreBeforeReview is int && data.maxRiskScoreBeforeReview >= 10 && data.maxRiskScoreBeforeReview <= 100
+        && isOptionalString(data, 'disclaimerText', 320)
+        && data.updatedByUid is string && data.updatedByUid.size() <= 128
+        && isOptionalString(data, 'updatedByName', 80)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCreatorMonetization(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && isOptionalString(data, 'handle', 30)
+        && isOptionalString(data, 'avatarKey', 220000)
+        && data.status in ['PENDING', 'APPROVED', 'REJECTED', 'SUSPENDED', 'DEMONETIZED']
+        && data.declaredAge is int && data.declaredAge >= 0 && data.declaredAge <= 120
+        && isOptionalString(data, 'birthDateDeclared', 20)
+        && data.identityConfirmed is bool
+        && data.originalContentConfirmed is bool
+        && data.payoutConfigured is bool
+        && isOptionalString(data, 'maskedPayoutHint', 80)
+        && data.followersSnapshot is int && data.followersSnapshot >= 0
+        && data.verifiedSnapshot is bool
+        && data.severeViolationRecent is bool
+        && data.validViewsTotal is int && data.validViewsTotal >= 0
+        && data.invalidViewsBlocked is int && data.invalidViewsBlocked >= 0
+        && data.totalEarnedCents is int && data.totalEarnedCents >= 0
+        && data.availableBalanceCents is int && data.availableBalanceCents >= 0
+        && data.reservedBalanceCents is int && data.reservedBalanceCents >= 0
+        && data.totalPaidCents is int && data.totalPaidCents >= 0
+        && data.riskScore is int && data.riskScore >= 0 && data.riskScore <= 100
+        && isOptionalString(data, 'statusReason', 300)
+        && isOptionalString(data, 'reviewedByUid', 128)
+        && isOptionalString(data, 'reviewedByName', 80)
+        && (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCreatorPayoutAccount(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.accountHolderName is string && data.accountHolderName.size() >= 2 && data.accountHolderName.size() <= 100
+        && data.pixKeyType in ['CPF', 'CNPJ', 'EMAIL', 'PHONE', 'RANDOM', 'BANK']
+        && isOptionalString(data, 'pixKeyValue', 120)
+        && isOptionalString(data, 'pixKeyMasked', 80)
+        && isOptionalString(data, 'bankName', 60)
+        && isOptionalString(data, 'bankBranch', 16)
+        && isOptionalString(data, 'bankAccountLast4', 8)
+        && isOptionalString(data, 'cpfLast4', 6)
+        && data.identityConfirmed is bool
+        && data.documentVerifiedStatus in ['PENDING', 'VERIFIED', 'REJECTED']
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMonetizationViewEvent(data) {
+      return data.videoId is string && data.videoId.size() >= 1 && data.videoId.size() <= 128
+        && isOptionalString(data, 'videoCaption', 160)
+        && data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128
+        && data.viewerId is string && data.viewerId.size() >= 1 && data.viewerId.size() <= 128
+        && data.watchSeconds is int && data.watchSeconds >= 0 && data.watchSeconds <= 600
+        && data.dayKey is string && data.dayKey.size() == 8
+        && data.status in ['VALID', 'FLAGGED', 'REJECTED']
+        && data.invalidReason in ['OK', 'SELF_VIEW', 'DUPLICATE_DAY', 'SHORT_WATCH', 'DAILY_CAP', 'BOT_PATTERN', 'CREATOR_NOT_APPROVED']
+        && data.earnedCents is int && data.earnedCents >= 0 && data.earnedCents <= 500
+        && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidPayoutRequest(data) {
+      return data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128
+        && data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 60
+        && isOptionalString(data, 'creatorHandle', 30)
+        && data.amountCents is int && data.amountCents >= 100 && data.amountCents <= 100000000
+        && data.pixKeyType in ['CPF', 'CNPJ', 'EMAIL', 'PHONE', 'RANDOM', 'BANK']
+        && isOptionalString(data, 'pixKeyMasked', 80)
+        && isOptionalString(data, 'accountHolderName', 100)
+        && data.status in ['PENDING', 'APPROVED', 'PAID', 'REJECTED']
+        && isOptionalString(data, 'adminNote', 300)
+        && isOptionalString(data, 'receiptRef', 120)
+        && isOptionalString(data, 'processedByUid', 128)
+        && isOptionalString(data, 'processedByName', 80)
+        && (!('processedAt' in data) || data.processedAt == null || data.processedAt is timestamp)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMonetizationAppeal(data) {
+      return data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128
+        && data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 60
+        && isOptionalString(data, 'creatorHandle', 30)
+        && data.previousStatus in ['SUSPENDED', 'DEMONETIZED', 'REJECTED']
+        && isOptionalString(data, 'originalReason', 300)
+        && data.appealMessage is string && data.appealMessage.size() >= 10 && data.appealMessage.size() <= 600
+        && data.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && isOptionalString(data, 'adminResponse', 300)
+        && isOptionalString(data, 'reviewedByUid', 128)
+        && isOptionalString(data, 'reviewedByName', 80)
+        && (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    match /monetizationConfig/{docId} {
+      allow get, list: if true;
+      allow create, update: if isSuperAdmin()
+        && isValidId(docId)
+        && incoming().updatedByUid == request.auth.uid
+        && isValidMonetizationConfig(incoming());
+      allow delete: if false;
+    }
+
+    match /creatorMonetization/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() && isValidId(uid)
+        && uid == request.auth.uid
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'PENDING'
+        && incoming().validViewsTotal == 0
+        && incoming().invalidViewsBlocked == 0
+        && incoming().totalEarnedCents == 0
+        && incoming().availableBalanceCents == 0
+        && incoming().reservedBalanceCents == 0
+        && incoming().totalPaidCents == 0
+        && incoming().riskScore == 0
+        && isValidCreatorMonetization(incoming());
+
+      allow update: if isSignedIn() && isValidId(uid) && isValidCreatorMonetization(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isSuperAdmin()
+          || hasPerm('MANAGE_VERIFICATIONS')
+          || hasPerm('MANAGE_USERS')
+          || (
+            uid == request.auth.uid
+            && incoming().validViewsTotal == existing().validViewsTotal
+            && incoming().invalidViewsBlocked == existing().invalidViewsBlocked
+            && incoming().totalEarnedCents == existing().totalEarnedCents
+            && incoming().availableBalanceCents == existing().availableBalanceCents
+            && incoming().reservedBalanceCents == existing().reservedBalanceCents
+            && incoming().totalPaidCents == existing().totalPaidCents
+            && incoming().riskScore == existing().riskScore
+            && (incoming().status == existing().status || (existing().status == 'REJECTED' && incoming().status == 'PENDING'))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'declaredAge', 'birthDateDeclared', 'identityConfirmed', 'originalContentConfirmed',
+              'payoutConfigured', 'maskedPayoutHint', 'followersSnapshot', 'verifiedSnapshot',
+              'status', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSuperAdmin() && isValidId(uid);
+
+      match /private/{docId} {
+        allow get: if isSignedIn() && (uid == request.auth.uid || isSuperAdmin() || hasPerm('MANAGE_VERIFICATIONS'));
+        allow list: if isSuperAdmin() || hasPerm('MANAGE_VERIFICATIONS');
+        allow create, update: if isSignedIn()
+          && (
+            (uid == request.auth.uid && incoming().userId == request.auth.uid && incoming().documentVerifiedStatus == 'PENDING')
+            || isSuperAdmin()
+            || hasPerm('MANAGE_VERIFICATIONS')
+          )
+          && isValidCreatorPayoutAccount(incoming());
+        allow delete: if isSuperAdmin() || uid == request.auth.uid;
+      }
+    }
+
+    match /monetizationViewEvents/{eventId} {
+      allow get: if isSignedIn() && (existing().creatorId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.creatorId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(eventId)
+        && incoming().viewerId == request.auth.uid
+        && incoming().earnedCents >= 0
+        && (incoming().viewerId != incoming().creatorId || incoming().status == 'REJECTED')
+        && (incoming().status != 'VALID' || (incoming().viewerId != incoming().creatorId && incoming().watchSeconds >= 3))
+        && isValidMonetizationViewEvent(incoming());
+      allow update, delete: if false;
+    }
+
+    match /payoutRequests/{requestId} {
+      allow get: if isSignedIn() && (existing().creatorId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.creatorId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(requestId)
+        && incoming().creatorId == request.auth.uid
+        && incoming().status == 'PENDING'
+        && incoming().adminNote == ''
+        && incoming().receiptRef == ''
+        && incoming().processedByUid == ''
+        && exists(/databases/$(database)/documents/creatorMonetization/$(request.auth.uid))
+        && get(/databases/$(database)/documents/creatorMonetization/$(request.auth.uid)).data.status == 'APPROVED'
+        && incoming().amountCents <= get(/databases/$(database)/documents/creatorMonetization/$(request.auth.uid)).data.availableBalanceCents
+        && isValidPayoutRequest(incoming());
+      allow update: if (isSuperAdmin() || hasPerm('MANAGE_VERIFICATIONS') || hasPerm('MANAGE_USERS'))
+        && isValidId(requestId)
+        && isValidPayoutRequest(incoming())
+        && incoming().creatorId == existing().creatorId
+        && incoming().amountCents == existing().amountCents
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'adminNote', 'receiptRef', 'processedByUid', 'processedByName', 'processedAt', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isValidId(requestId);
+    }
+
+    match /monetizationAppeals/{appealId} {
+      allow get: if isSignedIn() && (existing().creatorId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.creatorId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(appealId)
+        && incoming().creatorId == request.auth.uid
+        && incoming().status == 'PENDING'
+        && incoming().adminResponse == ''
+        && incoming().reviewedByUid == ''
+        && isValidMonetizationAppeal(incoming());
+      allow update: if (isSuperAdmin() || hasPerm('MANAGE_VERIFICATIONS') || hasPerm('MANAGE_USERS'))
+        && isValidId(appealId)
+        && isValidMonetizationAppeal(incoming())
+        && incoming().creatorId == existing().creatorId
+        && incoming().appealMessage == existing().appealMessage
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['APPROVED', 'REJECTED']
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'adminResponse', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isValidId(appealId);
+    }
   }
 }

@@ -191,7 +191,7 @@ fun FeedScreen(
     var dismissedAnnouncementIds by remember { mutableStateOf(setOf<String>()) }
     val topAnnouncement = activeAnnouncements.firstOrNull { it.id !in dismissedAnnouncementIds }
 
-    var feedTab by remember { mutableIntStateOf(0) } // 0 = Para você, 1 = Seguindo
+    var feedTab by remember { mutableIntStateOf(0) } // 0 = Para você, 1 = Seguindo, 2 = Enquetes
     var isRefreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -355,16 +355,16 @@ fun FeedScreen(
             }
         }
 
-        // Feed tabs: Para você / Seguindo
+        // Feed tabs: Para você / Seguindo / Enquetes
         item(key = "feed_mode_tabs") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                listOf("Para você", "Seguindo").forEachIndexed { idx, label ->
+                listOf("Para você", "Seguindo", "Enquetes").forEachIndexed { idx, label ->
                     val selected = feedTab == idx
                     val tabShape = RoundedCornerShape(999.dp)
                     Box(
@@ -487,10 +487,10 @@ fun FeedScreen(
 
             is UiState.Success -> {
                 val basePosts = state.data.filter { it.authorId !in blockedIds }
-                val tabPosts = if (feedTab == 1) {
-                    basePosts.filter { it.authorId in followingIds || it.authorId == myUid }
-                } else {
-                    basePosts.sortedByDescending { it.isActivelyPromoted() }
+                val tabPosts = when (feedTab) {
+                    1 -> basePosts.filter { it.authorId in followingIds || it.authorId == myUid }
+                    2 -> basePosts.filter { it.hasPoll() }
+                    else -> basePosts.sortedByDescending { it.isActivelyPromoted() }
                 }
                 val visiblePosts = if (!activeHashtagFilter.isNullOrBlank()) {
                     val needle = activeHashtagFilter!!.lowercase()
@@ -504,25 +504,39 @@ fun FeedScreen(
                 if (visiblePosts.isEmpty()) {
                     item(key = "empty_feed") {
                         EmptyStateCard(
-                            icon = if (feedTab == 1) Icons.Rounded.PersonAdd else Icons.Rounded.AutoAwesome,
-                            title = if (feedTab == 1) "Nada de quem você segue ainda" else stringResource(R.string.empty_feed_title),
-                            subtitle = if (feedTab == 1) {
-                                "Siga mais pessoas nas sugestões abaixo para ver as publicações delas aqui."
-                            } else {
-                                stringResource(R.string.empty_feed_desc)
+                            icon = when (feedTab) {
+                                1 -> Icons.Rounded.PersonAdd
+                                2 -> Icons.Rounded.Poll
+                                else -> Icons.Rounded.AutoAwesome
+                            },
+                            title = when (feedTab) {
+                                1 -> "Nada de quem você segue ainda"
+                                2 -> "Nenhuma enquete por aqui ainda"
+                                else -> stringResource(R.string.empty_feed_title)
+                            },
+                            subtitle = when (feedTab) {
+                                1 -> "Siga mais pessoas nas sugestões abaixo para ver as publicações delas aqui."
+                                2 -> "Crie uma enquete rápida para saber a opinião da galera no Zuppy."
+                                else -> stringResource(R.string.empty_feed_desc)
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            if (feedTab == 1) {
-                                Button(
+                            when (feedTab) {
+                                1 -> Button(
                                     onClick = { feedTab = 0 },
                                     shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.testTag("switch_to_for_you_button")
                                 ) {
                                     Text("Explorar Para você")
                                 }
-                            } else {
-                                Button(
+                                2 -> Button(
+                                    onClick = { onOpenCreateMode(3) },
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.testTag("create_poll_from_empty_button")
+                                ) {
+                                    Text("Criar enquete")
+                                }
+                                else -> Button(
                                     onClick = { viewModel.publishStarterPack() },
                                     modifier = Modifier.testTag("publish_starter_pack_button"),
                                     shape = RoundedCornerShape(16.dp)
@@ -532,7 +546,7 @@ fun FeedScreen(
                             }
                         }
                     }
-                    if (suggestedUsers.isNotEmpty()) {
+                    if (suggestedUsers.isNotEmpty() && feedTab != 2) {
                         item(key = "suggested_users_empty") {
                             SuggestedUsersSection(
                                 users = suggestedUsers,
@@ -545,7 +559,7 @@ fun FeedScreen(
                     }
                 } else {
                     visiblePosts.forEachIndexed { index, post ->
-                        if (feedTab == 0 && index == 2 && suggestedUsers.isNotEmpty()) {
+                        if (feedTab == 0 && index == 1 && suggestedUsers.isNotEmpty()) {
                             item(key = "suggested_users_inline") {
                                 SuggestedUsersSection(
                                     users = suggestedUsers,
@@ -603,15 +617,17 @@ fun FeedScreen(
                             )
                         }
                     }
-                    if (feedTab == 0 && visiblePosts.size <= 2 && suggestedUsers.isNotEmpty()) {
-                        item(key = "suggested_users_tail") {
-                            SuggestedUsersSection(
-                                users = suggestedUsers,
-                                followerIdsOfMe = followerIdsOfMe,
-                                verifiedBadgeMap = verifiedBadgeMap,
-                                onFollow = { target -> viewModel.toggleFollow(target, false) },
-                                onOpenProfile = onOpenProfile
-                            )
+                    if ((feedTab == 0 && visiblePosts.size <= 1) || (feedTab == 1 && visiblePosts.size <= 3)) {
+                        if (suggestedUsers.isNotEmpty()) {
+                            item(key = "suggested_users_tail") {
+                                SuggestedUsersSection(
+                                    users = suggestedUsers,
+                                    followerIdsOfMe = followerIdsOfMe,
+                                    verifiedBadgeMap = verifiedBadgeMap,
+                                    onFollow = { target -> viewModel.toggleFollow(target, false) },
+                                    onOpenProfile = onOpenProfile
+                                )
+                            }
                         }
                     }
                 }

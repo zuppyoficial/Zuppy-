@@ -1499,6 +1499,25 @@ class ZuppyRepository(
             }
         }
 
+    suspend fun deleteNotification(notifId: String): Result<Unit> =
+        runCatchingMutation(OperationType.DELETE, "notifications/$notifId") {
+            requireUserId()
+            if (notifId.isBlank()) return@runCatchingMutation
+            db.collection("notifications").document(notifId).delete().await()
+        }
+
+    suspend fun clearReadNotifications(notifications: List<AppNotification>): Result<Unit> =
+        runCatchingMutation(OperationType.DELETE, "notifications") {
+            requireUserId()
+            val toDelete = notifications.filter { it.read && it.id.isNotBlank() }.take(40)
+            if (toDelete.isEmpty()) return@runCatchingMutation
+            val batch = db.batch()
+            toDelete.forEach { notif ->
+                batch.delete(db.collection("notifications").document(notif.id))
+            }
+            batch.commit().await()
+        }
+
     // --- Reports & Admin Moderation ---
 
     suspend fun createReport(targetType: String, targetId: String, reason: String): Result<Unit> =

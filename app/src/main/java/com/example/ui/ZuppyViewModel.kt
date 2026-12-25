@@ -25,8 +25,17 @@ import com.example.data.LegalDocumentVersion
 import com.example.data.LegalPolicyRules
 import com.example.data.LegalRepository
 import com.example.data.LocalConsentDraftStore
+import com.example.data.CreatorMonetizationAccount
+import com.example.data.CreatorPayoutAccount
 import com.example.data.ModerationAppeal
+import com.example.data.MonetizationAppeal
+import com.example.data.MonetizationConfig
+import com.example.data.MonetizationEligibilityCheck
+import com.example.data.MonetizationFormatting
+import com.example.data.MonetizationRepository
+import com.example.data.MonetizationViewEvent
 import com.example.data.OfficialAnnouncement
+import com.example.data.PayoutRequest
 import com.example.data.PlatformSettings
 import com.example.data.PollVote
 import com.example.data.Post
@@ -77,7 +86,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 class ZuppyViewModel(
     private val repository: ZuppyRepository,
     val currentUser: FirebaseUser,
-    private val legalRepository: LegalRepository? = null
+    private val legalRepository: LegalRepository? = null,
+    private val monetizationRepository: MonetizationRepository? = null
 ) : ViewModel() {
 
     val currentUserId: String = currentUser.uid
@@ -1149,6 +1159,31 @@ class ZuppyViewModel(
         }
     }
 
+    fun deleteNotification(notifId: String) {
+        if (notifId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteNotification(notifId)
+                .onSuccess { emitMessage("Notificação removida.") }
+                .onFailure { emitMessage("Erro ao remover notificação.") }
+        }
+    }
+
+    fun clearReadNotifications() {
+        val notifs = (notificationsState.value as? UiState.Success)?.data.orEmpty()
+        val readCount = notifs.count { it.read && it.id.isNotBlank() }.coerceAtMost(40)
+        if (readCount == 0) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.clearReadNotifications(notifs)
+                .onSuccess {
+                    emitMessage(
+                        if (readCount == 1) "1 notificação lida removida."
+                        else "$readCount notificações lidas removidas."
+                    )
+                }
+                .onFailure { emitMessage("Erro ao limpar notificações lidas.") }
+        }
+    }
+
     // --- Safety & Admin ---
 
     fun submitReport(targetType: String, targetId: String, reason: String) {
@@ -1968,6 +2003,335 @@ class ZuppyViewModel(
                 val message = err.message ?: "Não foi possível salvar seu nome de usuário."
                 kotlinx.coroutines.withContext(Dispatchers.Main) { onError(message) }
             }
+        }
+    }
+
+    // --- Creator Monetization (Zero-Trust Financial & Antifraud) ---
+
+    val monetizationConfigState: StateFlow<MonetizationConfig> =
+        (monetizationRepository?.observeConfig() ?: flowOf(MonetizationConfig()))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(MonetizationConfig()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MonetizationConfig())
+
+    val myMonetizationAccountState: StateFlow<CreatorMonetizationAccount?> =
+        (monetizationRepository?.observeMyAccount(currentUserId) ?: flowOf(null))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(null) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val myPayoutAccountState: StateFlow<CreatorPayoutAccount?> =
+        (monetizationRepository?.observeMyPayoutAccount(currentUserId) ?: flowOf(null))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(null) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val myMonetizationViewEventsState: StateFlow<List<MonetizationViewEvent>> =
+        (monetizationRepository?.observeMyViewEvents(currentUserId) ?: flowOf(emptyList()))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val myPayoutRequestsState: StateFlow<List<PayoutRequest>> =
+        (monetizationRepository?.observeMyPayoutRequests(currentUserId) ?: flowOf(emptyList()))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val myMonetizationAppealsState: StateFlow<List<MonetizationAppeal>> =
+        (monetizationRepository?.observeMyAppeals(currentUserId) ?: flowOf(emptyList()))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val adminMonetizationAccountsState: StateFlow<List<CreatorMonetizationAccount>> =
+        _isAdmin.flatMapLatest { admin ->
+            if (!admin || monetizationRepository == null) flowOf(emptyList())
+            else monetizationRepository.observeAllAccountsForAdmin()
+        }
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val adminPayoutRequestsState: StateFlow<List<PayoutRequest>> =
+        _isAdmin.flatMapLatest { admin ->
+            if (!admin || monetizationRepository == null) flowOf(emptyList())
+            else monetizationRepository.observeAllPayoutRequestsForAdmin()
+        }
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val adminMonetizationAppealsState: StateFlow<List<MonetizationAppeal>> =
+        _isAdmin.flatMapLatest { admin ->
+            if (!admin || monetizationRepository == null) flowOf(emptyList())
+            else monetizationRepository.observeAllAppealsForAdmin()
+        }
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val adminMonetizationViewEventsState: StateFlow<List<MonetizationViewEvent>> =
+        _isAdmin.flatMapLatest { admin ->
+            if (!admin || monetizationRepository == null) flowOf(emptyList())
+            else monetizationRepository.observeAllViewEventsForAdmin()
+        }
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun computeMonetizationEligibility(
+        profile: UserProfile,
+        followersCount: Long,
+        declaredAge: Int,
+        originalContentConfirmed: Boolean,
+        config: MonetizationConfig = monetizationConfigState.value
+    ): MonetizationEligibilityCheck = MonetizationEligibilityCheck(
+        followersOk = followersCount >= config.minFollowers,
+        followersCurrent = followersCount,
+        followersRequired = config.minFollowers,
+        verifiedOk = profile.activeBadgeType() != null,
+        ageOk = declaredAge >= config.minAgeYears,
+        ageDeclared = declaredAge,
+        ageRequired = config.minAgeYears,
+        originalContentOk = originalContentConfirmed,
+        noSevereViolationsOk = !profile.suspended && !profile.banned &&
+            (myMonetizationAccountState.value?.severeViolationRecent != true)
+    )
+
+    fun submitMonetizationApplication(
+        profile: UserProfile,
+        followersCount: Long,
+        declaredAge: Int,
+        birthDateDeclared: String,
+        identityConfirmed: Boolean,
+        originalContentConfirmed: Boolean,
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val repo = monetizationRepository ?: run {
+            onDone(false, "Monetização indisponível no momento.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = repo.submitApplication(
+                profile = profile,
+                followersCount = followersCount,
+                declaredAge = declaredAge,
+                birthDateDeclared = birthDateDeclared,
+                identityConfirmed = identityConfirmed,
+                originalContentConfirmed = originalContentConfirmed,
+                existingAccount = myMonetizationAccountState.value,
+                config = monetizationConfigState.value
+            )
+            result.onSuccess {
+                val msg = "Solicitação enviada! Nossa equipe analisará sua conta."
+                emitMessage(msg)
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(true, msg) }
+            }.onFailure { err ->
+                val msg = err.message ?: "Não foi possível enviar a solicitação."
+                emitMessage(msg)
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(false, msg) }
+            }
+        }
+    }
+
+    fun savePayoutAccount(
+        accountHolderName: String,
+        pixKeyType: String,
+        pixKeyValue: String,
+        bankName: String,
+        bankBranch: String,
+        bankAccountLast4: String,
+        cpfLast4: String,
+        identityConfirmed: Boolean,
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val repo = monetizationRepository ?: run {
+            onDone(false, "Monetização indisponível no momento.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = repo.savePayoutAccount(
+                accountHolderName = accountHolderName,
+                pixKeyType = pixKeyType,
+                pixKeyValue = pixKeyValue,
+                bankName = bankName,
+                bankBranch = bankBranch,
+                bankAccountLast4 = bankAccountLast4,
+                cpfLast4 = cpfLast4,
+                identityConfirmed = identityConfirmed,
+                existingSummary = myMonetizationAccountState.value
+            )
+            result.onSuccess {
+                val msg = "Dados de recebimento salvos com segurança!"
+                emitMessage(msg)
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(true, msg) }
+            }.onFailure { err ->
+                val msg = err.message ?: "Erro ao salvar conta de recebimento."
+                emitMessage(msg)
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(false, msg) }
+            }
+        }
+    }
+
+    fun recordZuppyVideoView(video: Reel, watchSeconds: Int) {
+        val repo = monetizationRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.recordVideoView(
+                video = video,
+                watchSeconds = watchSeconds,
+                config = monetizationConfigState.value
+            )
+        }
+    }
+
+    fun requestMonetizationWithdrawal(
+        amountCents: Long,
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val repo = monetizationRepository ?: run {
+            onDone(false, "Monetização indisponível no momento.")
+            return
+        }
+        val account = myMonetizationAccountState.value ?: run {
+            val msg = "Conta de monetização não encontrada."
+            emitMessage(msg)
+            onDone(false, msg)
+            return
+        }
+        val payoutAccount = myPayoutAccountState.value ?: run {
+            val msg = "Cadastre sua chave Pix ou conta bancária antes de solicitar saque."
+            emitMessage(msg)
+            onDone(false, msg)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = repo.requestWithdrawal(
+                account = account,
+                payoutAccount = payoutAccount,
+                amountCents = amountCents,
+                config = monetizationConfigState.value
+            )
+            result.onSuccess {
+                val msg = "Saque de ${MonetizationFormatting.formatCentsBrl(amountCents)} solicitado!"
+                emitMessage(msg)
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(true, msg) }
+            }.onFailure { err ->
+                val msg = err.message ?: "Não foi possível solicitar o saque."
+                emitMessage(msg)
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(false, msg) }
+            }
+        }
+    }
+
+    fun submitMonetizationAppeal(
+        message: String,
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val repo = monetizationRepository ?: run {
+            onDone(false, "Monetização indisponível no momento.")
+            return
+        }
+        val account = myMonetizationAccountState.value ?: run {
+            val msg = "Conta de monetização não encontrada."
+            emitMessage(msg)
+            onDone(false, msg)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = repo.submitAppeal(account, message)
+            result.onSuccess {
+                val msg = "Recurso enviado para análise da equipe."
+                emitMessage(msg)
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(true, msg) }
+            }.onFailure { err ->
+                val msg = err.message ?: "Erro ao enviar recurso."
+                emitMessage(msg)
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(false, msg) }
+            }
+        }
+    }
+
+    fun adminSaveMonetizationConfig(config: MonetizationConfig) {
+        val repo = monetizationRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminSaveConfig(currentProfile, config)
+                .onSuccess { emitMessage("Regras de monetização atualizadas!") }
+                .onFailure { emitMessage(it.message ?: "Erro ao salvar regras de monetização.") }
+        }
+    }
+
+    fun adminUpdateCreatorMonetizationStatus(
+        account: CreatorMonetizationAccount,
+        newStatus: String,
+        reason: String
+    ) {
+        val repo = monetizationRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminUpdateCreatorStatus(currentProfile, account, newStatus, reason)
+                .onSuccess {
+                    emitMessage("Conta de @${account.handle.ifBlank { account.displayName }} marcada como ${MonetizationFormatting.statusLabel(newStatus)}.")
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao atualizar status da monetização.") }
+        }
+    }
+
+    fun adminSyncCreatorMonetizationMetrics(account: CreatorMonetizationAccount) {
+        val repo = monetizationRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminSyncAuditedMetrics(
+                account = account,
+                allEvents = adminMonetizationViewEventsState.value,
+                allPayouts = adminPayoutRequestsState.value,
+                config = monetizationConfigState.value
+            ).onSuccess {
+                emitMessage("Métricas e antifraude recalculados para @${account.handle.ifBlank { account.displayName }}.")
+            }.onFailure {
+                emitMessage(it.message ?: "Erro ao recalcular métricas.")
+            }
+        }
+    }
+
+    fun adminProcessPayoutRequest(
+        request: PayoutRequest,
+        newStatus: String,
+        note: String,
+        receiptRef: String
+    ) {
+        val repo = monetizationRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminProcessPayoutRequest(currentProfile, request, newStatus, note, receiptRef)
+                .onSuccess {
+                    val account = adminMonetizationAccountsState.value.firstOrNull { it.userId == request.creatorId }
+                    if (account != null) {
+                        val updatedPayouts = adminPayoutRequestsState.value.map {
+                            if (it.id == request.id) it.copy(status = newStatus) else it
+                        }
+                        repo.adminSyncAuditedMetrics(
+                            account = account,
+                            allEvents = adminMonetizationViewEventsState.value,
+                            allPayouts = updatedPayouts,
+                            config = monetizationConfigState.value
+                        )
+                    }
+                    emitMessage("Saque marcado como ${MonetizationFormatting.statusLabel(newStatus)}.")
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao processar saque.") }
+        }
+    }
+
+    fun adminReviewMonetizationAppeal(
+        appeal: MonetizationAppeal,
+        approve: Boolean,
+        response: String
+    ) {
+        val repo = monetizationRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminReviewAppeal(currentProfile, appeal, approve, response)
+                .onSuccess {
+                    emitMessage(if (approve) "Recurso aprovado e monetização reativada." else "Recurso recusado.")
+                }
+                .onFailure { emitMessage(it.message ?: "Erro ao revisar recurso.") }
         }
     }
 
