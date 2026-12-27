@@ -167,6 +167,37 @@ class MonetizationRepository(
         awaitClose { reg.remove() }
     }
 
+    fun observeMyEngagementRewards(uid: String): Flow<List<EngagementRewardEvent>> = callbackFlow {
+        if (uid.isBlank()) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
+        val reg = db.collection("engagementRewardEvents")
+            .whereEqualTo("userId", uid)
+            .addSnapshotListener { snap, _ ->
+                val list = snap?.documents
+                    ?.mapNotNull { it.toObject(EngagementRewardEvent::class.java) }
+                    ?.sortedByDescending { it.createdAt?.seconds ?: 0L }
+                    .orEmpty()
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeAllEngagementRewardsForAdmin(): Flow<List<EngagementRewardEvent>> = callbackFlow {
+        val reg = db.collection("engagementRewardEvents")
+            .limit(250)
+            .addSnapshotListener { snap, _ ->
+                val list = snap?.documents
+                    ?.mapNotNull { it.toObject(EngagementRewardEvent::class.java) }
+                    ?.sortedByDescending { it.createdAt?.seconds ?: 0L }
+                    .orEmpty()
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
     // --- Creator Mutations ---
 
     suspend fun submitApplication(
@@ -241,6 +272,63 @@ class MonetizationRepository(
                     "followersSnapshot" to followersCount.coerceAtLeast(0L),
                     "verifiedSnapshot" to true,
                     "status" to "PENDING",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
+
+    /**
+     * Persists the user's declared age/birth date for earning rewards without
+     * falsely approving creator payout monetization.
+     */
+    suspend fun saveDeclaredAge(
+        profile: UserProfile,
+        existingAccount: CreatorMonetizationAccount?,
+        declaredAge: Int,
+        birthDateDeclared: String,
+        followersCount: Long
+    ): Result<Unit> = runCatchingSafe {
+        val uid = requireUid()
+        val safeAge = declaredAge.coerceIn(0, 120)
+        require(safeAge in 13..120) { "Informe uma idade válida (13 a 120 anos)." }
+        val docRef = db.collection("creatorMonetization").document(uid)
+        if (existingAccount == null) {
+            docRef.set(
+                mapOf(
+                    "userId" to uid,
+                    "displayName" to profile.displayName.take(60).ifBlank { "Usuário Zuppy" },
+                    "handle" to profile.handle.take(30),
+                    "avatarKey" to profile.avatarKey.take(220_000),
+                    "status" to "PENDING",
+                    "declaredAge" to safeAge,
+                    "birthDateDeclared" to birthDateDeclared.trim().take(20),
+                    "identityConfirmed" to false,
+                    "originalContentConfirmed" to false,
+                    "payoutConfigured" to false,
+                    "maskedPayoutHint" to "",
+                    "followersSnapshot" to followersCount.coerceAtLeast(0L),
+                    "verifiedSnapshot" to profile.verified,
+                    "severeViolationRecent" to false,
+                    "validViewsTotal" to 0L,
+                    "invalidViewsBlocked" to 0L,
+                    "totalEarnedCents" to 0L,
+                    "availableBalanceCents" to 0L,
+                    "reservedBalanceCents" to 0L,
+                    "totalPaidCents" to 0L,
+                    "riskScore" to 0,
+                    "statusReason" to "",
+                    "reviewedByUid" to "",
+                    "reviewedByName" to "",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            docRef.update(
+                mapOf(
+                    "declaredAge" to safeAge,
+                    "birthDateDeclared" to birthDateDeclared.trim().take(20),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -329,7 +417,7 @@ class MonetizationRepository(
             suspiciousBurst -> Triple("FLAGGED", "BOT_PATTERN", 0L)
             watchSeconds < config.minWatchSeconds -> Triple("REJECTED", "SHORT_WATCH", 0L)
             !config.programEnabled -> Triple("REJECTED", "CREATOR_NOT_APPROVED", 0L)
-            else -> Triple("VALID", "OK", config.ratePerViewCents.coerceIn(1L, 500L))
+            else -> Triple("VALID", "OK", 0L) // Cálculo feito via fundo mensal proporcional, sem R$ 0,05 fixo garantido
         }
 
         // Deterministic document ID blocks duplicate daily views per viewer/video.
@@ -347,6 +435,76 @@ class MonetizationRepository(
                 "createdAt" to FieldValue.serverTimestamp()
             )
         ).await()
+    }
+
+    /**
+     * Records a one-time engagement reward for a user on a publication:
+     * WATCH = R$ 0,10 (10 cents), COMMENT = R$ 0,10 (10 cents), LIKE = R$ 0,20 (20 cents).
+     * Uses a deterministic document ID so the same user cannot earn twice for the same action/post.
+     * Returns credited cents (>0) when newly credited, or 0 if already rewarded or blocked.
+     */
+    suspend fun recordEngagementReward(
+        actionType: String,
+        targetId: String,
+        authorId: String,
+        config: MonetizationConfig,
+        todayCreditedSoFarCents: Long,
+        isEligibleForRewards: Boolean = true
+    ): Long {
+        if (!config.engagementRewardsEnabled || !isEligibleForRewards) return 0L
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return 0L
+        if (targetId.isBlank() || authorId.isBlank()) return 0L
+        val cleanAction = actionType.uppercase(Locale.ROOT)
+        if (cleanAction !in setOf("WATCH", "COMMENT", "LIKE")) return 0L
+        val amountCents = when (cleanAction) {
+            "LIKE" -> config.likeRewardCents.coerceIn(0L, 200L)
+            "COMMENT" -> config.commentRewardCents.coerceIn(0L, 200L)
+            else -> config.watchRewardCents.coerceIn(0L, 200L)
+        }
+        if (amountCents <= 0L) return 0L
+
+        val eventId = "${cleanAction}_${targetId}_$uid".take(128)
+        val ref = db.collection("engagementRewardEvents").document(eventId)
+
+        // Never duplicate or overwrite existing reward event.
+        val existing = runCatching { ref.get().await() }.getOrNull()
+        if (existing != null && existing.exists()) return 0L
+
+        // Antifraud: block self-engagement.
+        if (uid == authorId) return 0L
+
+        // Antifraud: block rapid bursts (>20 reward actions in 60s).
+        val nowMs = System.currentTimeMillis()
+        val suspiciousBurst = synchronized(recentViewTimestamps) {
+            recentViewTimestamps.removeAll { nowMs - it > 60_000L }
+            recentViewTimestamps.add(nowMs)
+            recentViewTimestamps.size > 20
+        }
+
+        val dayKey = todayKey()
+        val (status, credited) = when {
+            suspiciousBurst -> "BLOCKED_BURST" to 0L
+            todayCreditedSoFarCents + amountCents > config.dailyEngagementCapCents -> "BLOCKED_DAILY_CAP" to 0L
+            else -> "CREDITED" to amountCents
+        }
+
+        return try {
+            ref.set(
+                mapOf(
+                    "userId" to uid,
+                    "authorId" to authorId.take(128),
+                    "targetId" to targetId.take(128),
+                    "actionType" to cleanAction,
+                    "amountCents" to credited,
+                    "dayKey" to dayKey,
+                    "status" to status,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            credited
+        } catch (_: Exception) {
+            0L
+        }
     }
 
     suspend fun requestWithdrawal(
@@ -423,7 +581,7 @@ class MonetizationRepository(
             db.collection("monetizationConfig").document("global").set(
                 mapOf(
                     "programEnabled" to config.programEnabled,
-                    "ratePerViewCents" to config.ratePerViewCents.coerceIn(1L, 500L),
+                    "ratePerViewCents" to config.ratePerViewCents.coerceIn(0L, 500L),
                     "minFollowers" to config.minFollowers.coerceIn(0L, 10_000_000L),
                     "minAgeYears" to config.minAgeYears.coerceIn(13, 99),
                     "minWithdrawalCents" to config.minWithdrawalCents.coerceIn(100L, 10_000_000L),
@@ -431,6 +589,14 @@ class MonetizationRepository(
                     "maxValidViewsPerUserPerVideoDay" to config.maxValidViewsPerUserPerVideoDay.coerceIn(1, 10),
                     "maxValidViewsPerCreatorPerDay" to config.maxValidViewsPerCreatorPerDay.coerceIn(10, 1_000_000),
                     "maxRiskScoreBeforeReview" to config.maxRiskScoreBeforeReview.coerceIn(10, 100),
+                    "engagementRewardsEnabled" to config.engagementRewardsEnabled,
+                    "watchRewardCents" to config.watchRewardCents.coerceIn(0L, 200L),
+                    "commentRewardCents" to config.commentRewardCents.coerceIn(0L, 200L),
+                    "likeRewardCents" to config.likeRewardCents.coerceIn(0L, 200L),
+                    "dailyEngagementCapCents" to config.dailyEngagementCapCents.coerceIn(0L, 100_000L),
+                    "requireAge18ForRewards" to config.requireAge18ForRewards,
+                    "minEngagedDaysWindow" to config.minEngagedDaysWindow.coerceIn(1, 90),
+                    "minEngagedActionsLast30Days" to config.minEngagedActionsLast30Days.coerceIn(0, 100),
                     "disclaimerText" to config.disclaimerText.trim().take(320),
                     "updatedByUid" to uid,
                     "updatedByName" to admin.displayName.take(80),

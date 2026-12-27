@@ -1326,7 +1326,7 @@ service cloud.firestore {
 
     function isValidMonetizationConfig(data) {
       return data.programEnabled is bool
-        && data.ratePerViewCents is int && data.ratePerViewCents >= 1 && data.ratePerViewCents <= 500
+        && data.ratePerViewCents is int && data.ratePerViewCents >= 0 && data.ratePerViewCents <= 500
         && data.minFollowers is int && data.minFollowers >= 0 && data.minFollowers <= 10000000
         && data.minAgeYears is int && data.minAgeYears >= 13 && data.minAgeYears <= 99
         && data.minWithdrawalCents is int && data.minWithdrawalCents >= 100 && data.minWithdrawalCents <= 10000000
@@ -1335,6 +1335,14 @@ service cloud.firestore {
         && data.maxValidViewsPerCreatorPerDay is int && data.maxValidViewsPerCreatorPerDay >= 10 && data.maxValidViewsPerCreatorPerDay <= 1000000
         && data.maxRiskScoreBeforeReview is int && data.maxRiskScoreBeforeReview >= 10 && data.maxRiskScoreBeforeReview <= 100
         && isOptionalString(data, 'disclaimerText', 320)
+        && (!('engagementRewardsEnabled' in data) || data.engagementRewardsEnabled is bool)
+        && (!('watchRewardCents' in data) || (data.watchRewardCents is int && data.watchRewardCents >= 0 && data.watchRewardCents <= 200))
+        && (!('commentRewardCents' in data) || (data.commentRewardCents is int && data.commentRewardCents >= 0 && data.commentRewardCents <= 200))
+        && (!('likeRewardCents' in data) || (data.likeRewardCents is int && data.likeRewardCents >= 0 && data.likeRewardCents <= 200))
+        && (!('dailyEngagementCapCents' in data) || (data.dailyEngagementCapCents is int && data.dailyEngagementCapCents >= 0 && data.dailyEngagementCapCents <= 100000))
+        && (!('requireAge18ForRewards' in data) || data.requireAge18ForRewards is bool)
+        && (!('minEngagedDaysWindow' in data) || (data.minEngagedDaysWindow is int && data.minEngagedDaysWindow >= 1 && data.minEngagedDaysWindow <= 90))
+        && (!('minEngagedActionsLast30Days' in data) || (data.minEngagedActionsLast30Days is int && data.minEngagedActionsLast30Days >= 0 && data.minEngagedActionsLast30Days <= 100))
         && data.updatedByUid is string && data.updatedByUid.size() <= 128
         && isOptionalString(data, 'updatedByName', 80)
         && isValidTimestamp(data.updatedAt);
@@ -1511,6 +1519,21 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    match /engagementRewardEvents/{eventId} {
+      allow get: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(eventId)
+        && incoming().userId == request.auth.uid
+        && incoming().actionType in ['WATCH', 'COMMENT', 'LIKE']
+        && incoming().status in ['CREDITED', 'BLOCKED_SELF', 'BLOCKED_DAILY_CAP', 'BLOCKED_BURST', 'BLOCKED_INELIGIBLE']
+        && incoming().amountCents is int && incoming().amountCents >= 0 && incoming().amountCents <= 200
+        && incoming().dayKey is string && incoming().dayKey.size() == 8
+        && (incoming().status != 'CREDITED' || incoming().userId != incoming().authorId)
+        && isValidTimestamp(incoming().createdAt);
+      allow update: if false;
+      allow delete: if isSuperAdmin() && isValidId(eventId);
+    }
+
     match /payoutRequests/{requestId} {
       allow get: if isSignedIn() && (existing().creatorId == request.auth.uid || isAdmin());
       allow list: if isAdmin() || (isSignedIn() && resource.data.creatorId == request.auth.uid);
@@ -1556,6 +1579,183 @@ service cloud.firestore {
           'status', 'adminResponse', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'updatedAt'
         ]);
       allow delete: if isSuperAdmin() && isValidId(appealId);
+    }
+
+    // --- Paid Features: Zuppy Premium, Coins, Gifts, Creator Subs, Ads, Promotions, Receipts, Monthly Pool ---
+
+    match /paidEconomyConfig/{docId} {
+      allow get, list: if true;
+      allow create, update: if isSuperAdmin() && isValidId(docId)
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().premiumMonthlyPriceCents is int && incoming().premiumMonthlyPriceCents >= 100
+        && incoming().zuppyGiftFeePercent is int && incoming().zuppyGiftFeePercent >= 0 && incoming().zuppyGiftFeePercent <= 80
+        && incoming().zuppyCreatorSubFeePercent is int && incoming().zuppyCreatorSubFeePercent >= 0 && incoming().zuppyCreatorSubFeePercent <= 80
+        && incoming().creatorPoolRevenueSharePercent is int && incoming().creatorPoolRevenueSharePercent >= 5 && incoming().creatorPoolRevenueSharePercent <= 80;
+      allow delete: if false;
+    }
+
+    match /premiumSubscriptions/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isSignedIn() && isValidId(uid)
+        && (uid == request.auth.uid || isSuperAdmin() || hasPerm('MANAGE_USERS'))
+        && incoming().userId == uid
+        && incoming().status in ['ACTIVE', 'CANCELLED', 'EXPIRED']
+        && incoming().priceCents is int && incoming().priceCents >= 0;
+      allow delete: if isSuperAdmin() && isValidId(uid);
+    }
+
+    match /userWallets/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isSignedIn() && isValidId(uid)
+        && (uid == request.auth.uid || isSuperAdmin() || hasPerm('MANAGE_USERS'))
+        && incoming().userId == uid
+        && incoming().coinBalance is int && incoming().coinBalance >= 0
+        && incoming().parentalMonthlyLimitCents is int && incoming().parentalMonthlyLimitCents >= 0;
+      allow delete: if isSuperAdmin() && isValidId(uid);
+    }
+
+    match /giftTransactions/{txId} {
+      allow get: if isSignedIn() && (existing().senderId == request.auth.uid || existing().recipientId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && (resource.data.senderId == request.auth.uid || resource.data.recipientId == request.auth.uid));
+      allow create: if isSignedIn() && isValidId(txId)
+        && incoming().senderId == request.auth.uid
+        && incoming().senderId != incoming().recipientId
+        && incoming().coinsAmount is int && incoming().coinsAmount >= 1
+        && incoming().zuppyFeePercent is int && incoming().zuppyFeePercent >= 0 && incoming().zuppyFeePercent <= 80
+        && incoming().status == 'COMPLETED';
+      allow update: if isSuperAdmin() || hasPerm('MANAGE_USERS');
+      allow delete: if isSuperAdmin() && isValidId(txId);
+    }
+
+    match /creatorSubscriptions/{subId} {
+      allow get: if isSignedIn() && (existing().subscriberId == request.auth.uid || existing().creatorId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && (resource.data.subscriberId == request.auth.uid || resource.data.creatorId == request.auth.uid));
+      allow create: if isSignedIn() && isValidId(subId)
+        && incoming().subscriberId == request.auth.uid
+        && incoming().subscriberId != incoming().creatorId
+        && incoming().status == 'ACTIVE'
+        && incoming().priceCents is int && incoming().priceCents >= 100;
+      allow update: if isSignedIn() && (
+        existing().subscriberId == request.auth.uid
+        || isSuperAdmin()
+        || hasPerm('MANAGE_USERS')
+      );
+      allow delete: if isSuperAdmin() && isValidId(subId);
+    }
+
+    match /sponsoredAds/{adId} {
+      allow get, list: if true;
+      allow create, delete: if isSuperAdmin() || hasPerm('MANAGE_POSTS') || hasPerm('MANAGE_VERIFICATIONS');
+      allow update: if isSuperAdmin() || hasPerm('MANAGE_POSTS') || hasPerm('MANAGE_VERIFICATIONS')
+        || (
+          isSignedIn()
+          && existing().status == 'ACTIVE'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['impressionsCount', 'clicksCount'])
+        );
+    }
+
+    match /postPromotionOrders/{orderId} {
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(orderId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'PENDING_REVIEW'
+        && incoming().priceCents is int && incoming().priceCents >= 100;
+      allow update: if isSuperAdmin() || hasPerm('MANAGE_POSTS') || hasPerm('MANAGE_VERIFICATIONS') || hasPerm('MANAGE_USERS');
+      allow delete: if isSuperAdmin() && isValidId(orderId);
+    }
+
+    match /purchaseReceipts/{receiptId} {
+      allow get: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(receiptId)
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'COMPLETED'
+        && incoming().amountCents is int && incoming().amountCents >= 0;
+      allow update: if (
+        isSuperAdmin() || hasPerm('MANAGE_USERS') || hasPerm('MANAGE_VERIFICATIONS')
+        || (
+          isSignedIn()
+          && existing().userId == request.auth.uid
+          && existing().status == 'COMPLETED'
+          && incoming().status == 'REFUND_REQUESTED'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'refundReason', 'updatedAt'])
+        )
+      );
+      allow delete: if isSuperAdmin() && isValidId(receiptId);
+    }
+
+    match /creatorPoolSnapshots/{monthKey} {
+      allow get, list: if true;
+      allow create, update: if isSuperAdmin() && isValidId(monthKey)
+        && incoming().revenueSharePercent is int && incoming().revenueSharePercent >= 5 && incoming().revenueSharePercent <= 80
+        && incoming().totalPoolCents is int && incoming().totalPoolCents >= 0;
+      allow delete: if isSuperAdmin();
+    }
+
+    // --- Zupi AI: config, user privacy consent, audit logs, human moderation queue, smart support escalation ---
+
+    match /aiConfig/{docId} {
+      allow get, list: if true;
+      allow create, update: if isSuperAdmin() && isValidId(docId)
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().assistantEnabled is bool
+        && incoming().moderationEnabled is bool
+        && incoming().supportEnabled is bool
+        && incoming().translationEnabled is bool
+        && incoming().accessibilityEnabled is bool
+        && incoming().videoCaptionsEnabled is bool
+        && incoming().dailyLimitPerUser is int && incoming().dailyLimitPerUser >= 1 && incoming().dailyLimitPerUser <= 500
+        && incoming().monthlyBudgetCents is int && incoming().monthlyBudgetCents >= 0;
+      allow delete: if false;
+    }
+
+    match /userAiPrivacy/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isSignedIn() && isValidId(uid)
+        && uid == request.auth.uid
+        && incoming().userId == uid
+        && incoming().allowPrivateMessagesTraining is bool
+        && incoming().allowAiSuggestionsLabel is bool;
+      allow delete: if isSuperAdmin() && isValidId(uid);
+    }
+
+    match /aiDecisionLogs/{logId} {
+      allow get: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(logId)
+        && incoming().userId == request.auth.uid
+        && incoming().feature in ['ASSISTANT', 'MODERATION', 'SUPPORT', 'TRANSLATION', 'ACCESSIBILITY', 'VIDEO_CAPTIONS']
+        && incoming().status in ['SUCCESS', 'BLOCKED_DISABLED', 'BLOCKED_LIMIT', 'BLOCKED_BUDGET', 'ERROR'];
+      allow update: if false;
+      allow delete: if isSuperAdmin() && isValidId(logId);
+    }
+
+    match /aiModerationFlags/{flagId} {
+      allow get: if isAdmin();
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(flagId)
+        && incoming().reportedByUid == request.auth.uid
+        && incoming().requiresHumanReview == true
+        && incoming().status == 'PENDING_REVIEW'
+        && incoming().category in ['NONE', 'SPAM', 'SCAM', 'HARASSMENT', 'FAKE_ACCOUNT', 'PROHIBITED']
+        && incoming().severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+      allow update: if (isSuperAdmin() || hasPerm('MANAGE_REPORTS') || hasPerm('MANAGE_USERS') || hasPerm('MANAGE_POSTS'))
+        && incoming().status in ['PENDING_REVIEW', 'DISMISSED', 'WARNED', 'ESCALATED_HUMAN'];
+      allow delete: if isSuperAdmin() && isValidId(flagId);
+    }
+
+    match /aiSupportTickets/{ticketId} {
+      allow get: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(ticketId)
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'OPEN';
+      allow update: if isSuperAdmin() || hasPerm('MANAGE_USERS') || hasPerm('MANAGE_REPORTS') || isAdmin();
+      allow delete: if isSuperAdmin() && isValidId(ticketId);
     }
   }
 }

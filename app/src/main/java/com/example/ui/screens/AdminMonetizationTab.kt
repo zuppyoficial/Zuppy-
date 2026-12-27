@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.CreatorMonetizationAccount
+import com.example.data.EngagementRewardEvent
 import com.example.data.MonetizationAppeal
 import com.example.data.MonetizationConfig
 import com.example.data.MonetizationFormatting
@@ -68,6 +69,7 @@ fun LazyListScope.adminMonetizationTab(
     payoutRequests: List<PayoutRequest>,
     appeals: List<MonetizationAppeal>,
     viewEvents: List<MonetizationViewEvent>,
+    engagementRewards: List<EngagementRewardEvent> = emptyList(),
     subTab: String,
     onSelectSubTab: (String) -> Unit,
     onSaveConfig: (MonetizationConfig) -> Unit,
@@ -168,6 +170,20 @@ fun LazyListScope.adminMonetizationTab(
                         AdminMzStatCard("Saques pendentes", MonetizationFormatting.formatCentsBrl(totalPendingCents), MzAmber, Modifier.weight(1f))
                         AdminMzStatCard("Alertas bot/auto", "${botAlerts + selfDupAlerts}", MzPink, Modifier.weight(1f))
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        AdminMzStatCard(
+                            "Engaj. pago",
+                            MonetizationFormatting.formatCentsBrl(engagementRewards.filter { it.status == "CREDITED" }.sumOf { it.amountCents }),
+                            MzNeonBlue,
+                            Modifier.weight(1f)
+                        )
+                        AdminMzStatCard(
+                            "Engaj. bloqueado",
+                            "${engagementRewards.count { it.status != "CREDITED" }}",
+                            MzAmber,
+                            Modifier.weight(1f)
+                        )
+                    }
                 }
             }
             item {
@@ -184,7 +200,7 @@ fun LazyListScope.adminMonetizationTab(
                     ) {
                         Icon(Icons.Rounded.Analytics, null, tint = MzNeonBlue)
                         Text(
-                            "Taxa atual: ${MonetizationFormatting.formatCentsBrl(config.ratePerViewCents)} por view válida · Saque mínimo: ${MonetizationFormatting.formatCentsBrl(config.minWithdrawalCents)} · Mínimo de seguidores: ${config.minFollowers}.",
+                            "Modelo atual: Fundo mensal alimentado por parte da receita (sem R$ 0,05 fixo por visualização) · Saque mínimo: ${MonetizationFormatting.formatCentsBrl(config.minWithdrawalCents)} · Mínimo de seguidores: ${config.minFollowers}.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White
                         )
@@ -487,6 +503,14 @@ private fun AdminMonetizationConfigEditor(
     var minWatchSec by remember(config) { mutableStateOf(config.minWatchSeconds.toString()) }
     var maxDailyPerCreator by remember(config) { mutableStateOf(config.maxValidViewsPerCreatorPerDay.toString()) }
     var maxRisk by remember(config) { mutableStateOf(config.maxRiskScoreBeforeReview.toString()) }
+    var engagementEnabled by remember(config) { mutableStateOf(config.engagementRewardsEnabled) }
+    var watchRewardCents by remember(config) { mutableStateOf(config.watchRewardCents.toString()) }
+    var commentRewardCents by remember(config) { mutableStateOf(config.commentRewardCents.toString()) }
+    var likeRewardCents by remember(config) { mutableStateOf(config.likeRewardCents.toString()) }
+    var dailyEngagementCapCents by remember(config) { mutableStateOf(config.dailyEngagementCapCents.toString()) }
+    var requireAge18 by remember(config) { mutableStateOf(config.requireAge18ForRewards) }
+    var engagedWindowDays by remember(config) { mutableStateOf(config.minEngagedDaysWindow.toString()) }
+    var engagedMinActions by remember(config) { mutableStateOf(config.minEngagedActionsLast30Days.toString()) }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -525,7 +549,7 @@ private fun AdminMonetizationConfigEditor(
                 OutlinedTextField(
                     value = rateCents,
                     onValueChange = { rateCents = it.filter(Char::isDigit) },
-                    label = { Text("Centavos / view (5 = R$0,05)") },
+                    label = { Text("Ref. estimada (centavos, não fixo)") },
                     enabled = isPrincipal,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     colors = mzFieldColors(),
@@ -590,19 +614,112 @@ private fun AdminMonetizationConfigEditor(
                 colors = mzFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
+            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Recompensas de engajamento", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Switch(
+                    checked = engagementEnabled,
+                    onCheckedChange = { engagementEnabled = it },
+                    enabled = isPrincipal,
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = MzEmerald)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = watchRewardCents,
+                    onValueChange = { watchRewardCents = it.filter(Char::isDigit) },
+                    label = { Text("Assistir (cent.)") },
+                    enabled = isPrincipal,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = mzFieldColors(),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = commentRewardCents,
+                    onValueChange = { commentRewardCents = it.filter(Char::isDigit) },
+                    label = { Text("Comentar (cent.)") },
+                    enabled = isPrincipal,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = mzFieldColors(),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = likeRewardCents,
+                    onValueChange = { likeRewardCents = it.filter(Char::isDigit) },
+                    label = { Text("Curtir (cent.)") },
+                    enabled = isPrincipal,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = mzFieldColors(),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            OutlinedTextField(
+                value = dailyEngagementCapCents,
+                onValueChange = { dailyEngagementCapCents = it.filter(Char::isDigit) },
+                label = { Text("Teto diário de engajamento (centavos)") },
+                enabled = isPrincipal,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                colors = mzFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Exigir 18+ para ganhar em reais", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Switch(
+                    checked = requireAge18,
+                    onCheckedChange = { requireAge18 = it },
+                    enabled = isPrincipal,
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = MzEmerald)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = engagedWindowDays,
+                    onValueChange = { engagedWindowDays = it.filter(Char::isDigit) },
+                    label = { Text("Janela (dias)") },
+                    enabled = isPrincipal,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = mzFieldColors(),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = engagedMinActions,
+                    onValueChange = { engagedMinActions = it.filter(Char::isDigit) },
+                    label = { Text("Ações mín. engaj.") },
+                    enabled = isPrincipal,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = mzFieldColors(),
+                    modifier = Modifier.weight(1f)
+                )
+            }
             if (isPrincipal) {
                 Button(
                     onClick = {
                         onSave(
                             config.copy(
                                 programEnabled = enabled,
-                                ratePerViewCents = (rateCents.toLongOrNull() ?: 5L).coerceIn(1L, 500L),
+                                ratePerViewCents = (rateCents.toLongOrNull() ?: 0L).coerceIn(0L, 500L),
                                 minFollowers = (minFollowers.toLongOrNull() ?: 1000L).coerceIn(0L, 10_000_000L),
                                 minAgeYears = (minAge.toIntOrNull() ?: 18).coerceIn(13, 99),
                                 minWithdrawalCents = (minWithdrawCents.toLongOrNull() ?: 5000L).coerceIn(100L, 10_000_000L),
                                 minWatchSeconds = (minWatchSec.toIntOrNull() ?: 8).coerceIn(3, 180),
                                 maxValidViewsPerCreatorPerDay = (maxDailyPerCreator.toIntOrNull() ?: 5000).coerceIn(10, 1_000_000),
-                                maxRiskScoreBeforeReview = (maxRisk.toIntOrNull() ?: 60).coerceIn(10, 100)
+                                maxRiskScoreBeforeReview = (maxRisk.toIntOrNull() ?: 60).coerceIn(10, 100),
+                                engagementRewardsEnabled = engagementEnabled,
+                                watchRewardCents = (watchRewardCents.toLongOrNull() ?: 10L).coerceIn(0L, 1000L),
+                                commentRewardCents = (commentRewardCents.toLongOrNull() ?: 10L).coerceIn(0L, 1000L),
+                                likeRewardCents = (likeRewardCents.toLongOrNull() ?: 20L).coerceIn(0L, 1000L),
+                                dailyEngagementCapCents = (dailyEngagementCapCents.toLongOrNull() ?: 500L).coerceIn(0L, 100_000L),
+                                requireAge18ForRewards = requireAge18,
+                                minEngagedDaysWindow = (engagedWindowDays.toIntOrNull() ?: 30).coerceIn(1, 90),
+                                minEngagedActionsLast30Days = (engagedMinActions.toIntOrNull() ?: 5).coerceIn(0, 100)
                             )
                         )
                     },

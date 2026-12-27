@@ -13,7 +13,7 @@ import java.util.Locale
 data class MonetizationConfig(
     @DocumentId val id: String = "global",
     val programEnabled: Boolean = true,
-    val ratePerViewCents: Long = 5L, // R$ 0,05 per valid Zuppy Video view
+    val ratePerViewCents: Long = 0L, // Referência variável do fundo mensal (sem R$ 0,05 fixo garantido)
     val minFollowers: Long = 1000L,
     val minAgeYears: Int = 18,
     val minWithdrawalCents: Long = 5000L, // R$ 50,00
@@ -21,7 +21,15 @@ data class MonetizationConfig(
     val maxValidViewsPerUserPerVideoDay: Int = 1,
     val maxValidViewsPerCreatorPerDay: Int = 5000,
     val maxRiskScoreBeforeReview: Int = 60,
-    val disclaimerText: String = "Os valores dependem exclusivamente de visualizações válidas e auditoria antifraude. Não há garantia de ganhos.",
+    val engagementRewardsEnabled: Boolean = true,
+    val watchRewardCents: Long = 10L, // R$ 0,10 por assistir publicação/vídeo
+    val commentRewardCents: Long = 10L, // R$ 0,10 por comentar em publicação
+    val likeRewardCents: Long = 20L, // R$ 0,20 por curtir publicação
+    val dailyEngagementCapCents: Long = 500L, // Limite diário antifraude (R$ 5,00/dia)
+    val requireAge18ForRewards: Boolean = true,
+    val minEngagedDaysWindow: Int = 30,
+    val minEngagedActionsLast30Days: Int = 5,
+    val disclaimerText: String = "Para ganhar em reais é necessário ter 18 anos ou mais e manter uma conta engajada nos últimos 30 dias. As recompensas (assistir R$ 0,10, comentar R$ 0,10 e curtir R$ 0,20) valem 1x por publicação, sem autoengajamento e sujeitas a limite diário e antifraude.",
     val updatedByUid: String = "",
     val updatedByName: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -226,4 +234,62 @@ object MonetizationFormatting {
         "CREATOR_NOT_APPROVED" -> "Conta não aprovada"
         else -> "Válida"
     }
+
+    fun engagementActionLabel(action: String): String = when (action.uppercase(Locale.ROOT)) {
+        "WATCH" -> "Assistiu publicação"
+        "COMMENT" -> "Comentou publicação"
+        "LIKE" -> "Curtiu publicação"
+        else -> action
+    }
+
+    fun engagementStatusLabel(status: String): String = when (status.uppercase(Locale.ROOT)) {
+        "CREDITED" -> "Creditado"
+        "BLOCKED_SELF" -> "Autoengajamento bloqueado"
+        "BLOCKED_DAILY_CAP" -> "Limite diário atingido"
+        "BLOCKED_BURST" -> "Bloqueado (antifraude)"
+        "BLOCKED_INELIGIBLE" -> "Requer 18+ e conta engajada (30 dias)"
+        else -> status
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class EngagementRewardEvent(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val authorId: String = "",
+    val targetId: String = "",
+    // WATCH, COMMENT, LIKE
+    val actionType: String = "WATCH",
+    val amountCents: Long = 0L,
+    val dayKey: String = "",
+    // CREDITED, BLOCKED_SELF, BLOCKED_DAILY_CAP, BLOCKED_BURST
+    val status: String = "CREDITED",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+data class UserRewardSummary(
+    val totalCreditedCents: Long = 0L,
+    val todayCreditedCents: Long = 0L,
+    val watchCount: Int = 0,
+    val commentCount: Int = 0,
+    val likeCount: Int = 0,
+    val blockedCount: Int = 0
+)
+
+data class RewardsEligibilityStatus(
+    val ageOk: Boolean,
+    val declaredAge: Int,
+    val minAgeRequired: Int,
+    val engagedLast30DaysOk: Boolean,
+    val engagedActionsCount: Int,
+    val requiredActionsCount: Int,
+    val windowDays: Int,
+    val postsCount: Int = 0,
+    val storiesCount: Int = 0,
+    val reelsCount: Int = 0,
+    val followsCount: Int = 0,
+    val engagementEventsCount: Int = 0
+) {
+    val allEligible: Boolean get() = ageOk && engagedLast30DaysOk
 }

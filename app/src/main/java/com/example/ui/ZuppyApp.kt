@@ -115,7 +115,9 @@ import com.example.data.DefaultLegalDocuments
 import com.example.data.LegalDocument
 import com.example.data.LegalPolicyRules
 import com.example.data.LegalRepository
+import com.example.ai.ZupiAiRepository
 import com.example.data.MonetizationRepository
+import com.example.data.PaidFeaturesRepository
 import com.example.data.Story
 import com.example.data.UiState
 import com.example.data.ZuppyRepository
@@ -148,6 +150,9 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.PollsDebatesScreen
 import com.example.ui.screens.StoryViewerDialog
 import com.example.ui.screens.VerificationStationScreen
+import com.example.ui.screens.WalletStatementScreen
+import com.example.ui.screens.ZupiAssistantScreen
+import com.example.ui.screens.ZuppyPremiumScreen
 import com.example.ui.screens.menu.ZuppyMenuScreen
 import com.example.ui.theme.ZuppyAmber
 import com.example.ui.theme.ZuppyBlueGray
@@ -275,7 +280,7 @@ private fun ZuppyAuthenticatedShell(
         key = user.uid,
         factory = viewModelFactory {
             initializer {
-                ZuppyViewModel(ZuppyRepository(db), user, LegalRepository(db, auth), MonetizationRepository(auth, db))
+                ZuppyViewModel(ZuppyRepository(db), user, LegalRepository(db, auth), MonetizationRepository(auth, db), PaidFeaturesRepository(auth, db), ZupiAiRepository(auth, db))
             }
         }
     )
@@ -369,6 +374,10 @@ private fun ZuppyAuthenticatedShell(
     var showAdmin by remember { mutableStateOf(false) }
     var showVerification by remember { mutableStateOf(false) }
     var showMonetization by remember { mutableStateOf(false) }
+    var showPremiumStore by remember { mutableStateOf(false) }
+    var showWallet by remember { mutableStateOf(false) }
+    var showZupiAssistant by remember { mutableStateOf(false) }
+    var zupiInitialTab by remember { mutableIntStateOf(0) }
     var showFullMenu by remember { mutableStateOf(false) }
     var showBrandIconSheet by remember { mutableStateOf(false) }
     var showCreateSheet by remember { mutableStateOf(false) }
@@ -510,6 +519,9 @@ private fun ZuppyAuthenticatedShell(
         showAdmin = false
         showVerification = false
         showMonetization = false
+        showPremiumStore = false
+        showWallet = false
+        showZupiAssistant = false
         showFullMenu = false
         vm.selectProfile(null)
     }
@@ -518,6 +530,12 @@ private fun ZuppyAuthenticatedShell(
         BackHandler { scope.launch { drawerState.close() } }
     } else if (showFullMenu) {
         // Handled by ZuppyMenuScreen internal BackHandler stack
+    } else if (showZupiAssistant) {
+        BackHandler { showZupiAssistant = false }
+    } else if (showWallet) {
+        BackHandler { showWallet = false }
+    } else if (showPremiumStore) {
+        BackHandler { showPremiumStore = false }
     } else if (showMonetization) {
         BackHandler { showMonetization = false }
     } else if (showVerification) {
@@ -1243,6 +1261,15 @@ private fun ZuppyAuthenticatedShell(
                                     closeOverlays()
                                     showMonetization = true
                                 },
+                                onOpenPremiumStore = {
+                                    closeOverlays()
+                                    showPremiumStore = true
+                                },
+                                onOpenZupiAssistant = { tab ->
+                                    closeOverlays()
+                                    zupiInitialTab = tab
+                                    showZupiAssistant = true
+                                },
                                 onSwitchAccount = {
                                     switchAccountError = null
                                     showAccountSwitcher = true
@@ -1251,6 +1278,32 @@ private fun ZuppyAuthenticatedShell(
                                     closeOverlays()
                                     vm.selectProfile(uid)
                                 }
+                            )
+                            showZupiAssistant -> ZupiAssistantScreen(
+                                viewModel = vm,
+                                initialTab = zupiInitialTab,
+                                onBack = { showZupiAssistant = false },
+                                onOpenCreateComposer = { mode ->
+                                    showZupiAssistant = false
+                                    createMode = mode
+                                    showCreateSheet = true
+                                }
+                            )
+                            showWallet -> WalletStatementScreen(
+                                viewModel = vm,
+                                onBack = { showWallet = false },
+                                onOpenPremiumStore = {
+                                    showWallet = false
+                                    showPremiumStore = true
+                                },
+                                onOpenMonetization = {
+                                    showWallet = false
+                                    showMonetization = true
+                                }
+                            )
+                            showPremiumStore -> ZuppyPremiumScreen(
+                                viewModel = vm,
+                                onBack = { showPremiumStore = false }
                             )
                             showMonetization -> MonetizationScreen(
                                 viewModel = vm,
@@ -1323,6 +1376,14 @@ private fun ZuppyAuthenticatedShell(
                                     vm.selectProfile(null)
                                     showMonetization = true
                                 },
+                                onOpenPremiumStore = {
+                                    vm.selectProfile(null)
+                                    showPremiumStore = true
+                                },
+                                onOpenWallet = {
+                                    vm.selectProfile(null)
+                                    showWallet = true
+                                },
                                 onOpenMenu = {
                                     closeOverlays()
                                     showFullMenu = true
@@ -1347,6 +1408,7 @@ private fun ZuppyAuthenticatedShell(
                                     },
                                     onOpenStory = { viewingStory = it },
                                     onOpenProfile = { uid -> vm.selectProfile(uid) },
+                                    onOpenPremiumStore = { showPremiumStore = true },
                                     onOpenHashtagInDiscover = { tag ->
                                         vm.openHashtagInDiscover(tag)
                                         currentTab = ZuppyDest.DISCOVER
@@ -1378,6 +1440,8 @@ private fun ZuppyAuthenticatedShell(
                                     onOpenAdmin = { showAdmin = true },
                                     onOpenVerification = { showVerification = true },
                                     onOpenMonetization = { showMonetization = true },
+                                    onOpenPremiumStore = { showPremiumStore = true },
+                                    onOpenWallet = { showWallet = true },
                                     onOpenMenu = {
                                         closeOverlays()
                                         showFullMenu = true

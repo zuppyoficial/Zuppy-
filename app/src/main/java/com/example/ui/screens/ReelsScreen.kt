@@ -27,11 +27,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.rounded.CardGiftcard
+import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Visibility
+import com.example.ui.components.AiGeneratedBadge
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,6 +74,7 @@ import com.example.ui.components.BadgeMeaningDialog
 import com.example.ui.components.FloatingHeartOverlay
 import com.example.ui.components.HeartBurstEvent
 import com.example.ui.components.MentionableText
+import com.example.ui.components.SendGiftDialog
 import com.example.ui.components.VerifiedBadge
 import com.example.ui.components.ZuppyAvatar
 import com.example.ui.components.ZuppyMediaImage
@@ -90,6 +94,19 @@ fun ReelsScreen(
     val followsState by viewModel.followsState.collectAsStateWithLifecycle()
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
     val monetizationConfig by viewModel.monetizationConfigState.collectAsStateWithLifecycle()
+    val sponsoredAds by viewModel.sponsoredAdsState.collectAsStateWithLifecycle()
+    val paidConfig by viewModel.paidEconomyConfigState.collectAsStateWithLifecycle()
+    val myWallet by viewModel.myWalletState.collectAsStateWithLifecycle()
+    val videoAd = remember(sponsoredAds, paidConfig.adsEnabled) {
+        if (!paidConfig.adsEnabled) null
+        else sponsoredAds.firstOrNull { it.status == "ACTIVE" && it.placement in setOf("VIDEO", "BOTH") }
+    }
+    val aiConfig by viewModel.aiConfigState.collectAsStateWithLifecycle()
+    var giftingReel by remember { mutableStateOf<Reel?>(null) }
+    var captioningReel by remember { mutableStateOf<Reel?>(null) }
+    var generatedReelCaption by remember { mutableStateOf<String?>(null) }
+    var isGeneratingCaption by remember { mutableStateOf(false) }
+    var captionError by remember { mutableStateOf<String?>(null) }
 
     val follows = (followsState as? UiState.Success)?.data.orEmpty()
     val users = (usersState as? UiState.Success)?.data.orEmpty()
@@ -235,6 +252,23 @@ fun ReelsScreen(
                             }
                         }
 
+                        if (videoAd != null && page == 0) {
+                            LaunchedEffect(videoAd.id) { viewModel.trackAdImpression(videoAd.id) }
+                            Surface(
+                                color = Color(0xCC131A3A),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(top = 16.dp, start = 16.dp)
+                                    .clickable { viewModel.trackAdClick(videoAd.id) }
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                    Text("Patrocinado · ${videoAd.advertiserName}", color = Color(0xFF00D4FF), style = MaterialTheme.typography.labelSmall)
+                                    Text(videoAd.title, color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+
                         // Right action column
                         Column(
                             modifier = Modifier
@@ -275,6 +309,46 @@ fun ReelsScreen(
                                     tint = Color.White,
                                     modifier = Modifier.size(28.dp)
                                 )
+                            }
+                            if (aiConfig.videoCaptionsEnabled) {
+                                IconButton(
+                                    onClick = {
+                                        captioningReel = reel
+                                        generatedReelCaption = null
+                                        captionError = null
+                                        isGeneratingCaption = true
+                                        viewModel.generateVideoCaptionsWithAi(
+                                            contextText = reel.caption.ifBlank { "Zuppy Vídeo de @${reel.authorHandle}" },
+                                            musicInfo = "${reel.musicTitle} - ${reel.musicArtist}",
+                                            coverBitmap = null
+                                        ) { res ->
+                                            isGeneratingCaption = false
+                                            res.onSuccess { generatedReelCaption = it.text }
+                                                .onFailure { captionError = it.localizedMessage ?: "Erro ao gerar legenda." }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("ai_caption_reel_${reel.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ClosedCaption,
+                                        contentDescription = "Legenda automática IA",
+                                        tint = Color(0xFF00D4FF),
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            }
+                            if (paidConfig.giftsEnabled && reel.authorId != viewModel.currentUserId) {
+                                IconButton(
+                                    onClick = { giftingReel = reel },
+                                    modifier = Modifier.testTag("gift_reel_${reel.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CardGiftcard,
+                                        contentDescription = "Enviar presente",
+                                        tint = Color(0xFFFF2E7E),
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
                             }
                             if (reel.authorId == viewModel.currentUserId) {
                                 IconButton(
@@ -442,6 +516,53 @@ fun ReelsScreen(
             badgeType = badge,
             ownerName = owner,
             onDismiss = { inspectingBadge = null }
+        )
+    }
+
+    giftingReel?.let { reel ->
+        SendGiftDialog(
+            recipientName = reel.authorName.ifBlank { "Criador" },
+            coinBalance = myWallet?.coinBalance ?: 0L,
+            config = paidConfig,
+            onDismiss = { giftingReel = null },
+            onOpenStore = { giftingReel = null },
+            onSend = { gift ->
+                viewModel.sendVirtualGift(
+                    recipientId = reel.authorId,
+                    recipientName = reel.authorName.ifBlank { "Criador" },
+                    targetType = "REEL",
+                    targetId = reel.id,
+                    gift = gift
+                ) { ok -> if (ok) giftingReel = null }
+            }
+        )
+    }
+
+    captioningReel?.let { reel ->
+        AlertDialog(
+            onDismissRequest = { captioningReel = null },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Legenda automática (IA)")
+                    AiGeneratedBadge("Sugestão baseada no contexto do vídeo")
+                }
+            },
+            text = {
+                when {
+                    isGeneratingCaption -> Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                        Text("A Zupi está preparando a legenda...")
+                    }
+                    captionError != null -> Text(captionError!!, color = ZuppyCoral)
+                    else -> Text(generatedReelCaption.orEmpty().ifBlank { "Nenhuma legenda gerada." })
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { captioningReel = null }) { Text("Fechar") }
+            }
         )
     }
 

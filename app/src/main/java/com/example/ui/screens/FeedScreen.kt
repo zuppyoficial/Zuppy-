@@ -69,6 +69,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material.icons.rounded.AddReaction
+import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
@@ -127,9 +128,14 @@ import com.example.ui.components.HeartBurstEvent
 import com.example.ui.components.ZoomablePhotoDialog
 import com.example.ui.components.MentionSuggestionsRow
 import com.example.ui.components.MentionableText
+import com.example.ui.components.PaidPostPromotionDialog
 import com.example.ui.components.PromotePostDialog
+import com.example.ui.components.SendGiftDialog
 import com.example.ui.components.SharePostSheet
+import com.example.ui.components.SponsoredAdCard
 import com.example.ui.components.VerifiedBadge
+import com.example.ui.components.AiGeneratedBadge
+import com.example.ui.components.AiTranslateActionChip
 import com.example.ui.components.ZuppyAvatar
 import com.example.ui.components.ZuppyMediaImage
 import com.example.ui.components.ZuppyPillBadge
@@ -154,6 +160,7 @@ fun FeedScreen(
     onOpenCreateMode: (Int) -> Unit = { onOpenCreateStory() },
     onOpenStory: (Story) -> Unit,
     onOpenProfile: (String) -> Unit,
+    onOpenPremiumStore: () -> Unit = {},
     onOpenHashtagInDiscover: ((String) -> Unit)? = null
 ) {
     val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
@@ -164,6 +171,7 @@ fun FeedScreen(
     val privateInfoState by viewModel.privateInfoState.collectAsStateWithLifecycle()
     val likedPostIds by viewModel.likedPostIds.collectAsStateWithLifecycle()
     val activeHashtagFilter by viewModel.activeHashtagFilter.collectAsStateWithLifecycle()
+    val aiConfig by viewModel.aiConfigState.collectAsStateWithLifecycle()
 
     val users = (usersState as? UiState.Success)?.data.orEmpty()
     val follows = (followsState as? UiState.Success)?.data.orEmpty()
@@ -204,6 +212,15 @@ fun FeedScreen(
     var inspectingBadge by remember { mutableStateOf<Pair<VerificationBadgeType, String>?>(null) }
     val myVerifiedBadge = verifiedBadgeMap[myUid] ?: viewModel.currentProfile.activeBadgeType()
     val canIPromote = myVerifiedBadge != null
+    val sponsoredAds by viewModel.sponsoredAdsState.collectAsStateWithLifecycle()
+    val paidConfig by viewModel.paidEconomyConfigState.collectAsStateWithLifecycle()
+    val myWallet by viewModel.myWalletState.collectAsStateWithLifecycle()
+    val feedAd = remember(sponsoredAds, paidConfig.adsEnabled) {
+        if (!paidConfig.adsEnabled) null
+        else sponsoredAds.firstOrNull { it.status == "ACTIVE" && it.placement in setOf("FEED", "BOTH") }
+    }
+    var giftingPost by remember { mutableStateOf<Post?>(null) }
+    var paidPromotingPost by remember { mutableStateOf<Post?>(null) }
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -570,11 +587,26 @@ fun FeedScreen(
                                 )
                             }
                         }
+                        if (feedTab == 0 && index == 2 && feedAd != null) {
+                            item(key = "sponsored_feed_ad_${feedAd.id}") {
+                                SponsoredAdCard(
+                                    ad = feedAd,
+                                    onImpression = { viewModel.trackAdImpression(feedAd.id) },
+                                    onClickCta = {
+                                        viewModel.trackAdClick(feedAd.id)
+                                        val targetUser = users.firstOrNull { it.handle.equals(feedAd.advertiserHandle, ignoreCase = true) }
+                                        if (targetUser != null) onOpenProfile(targetUser.uid.ifBlank { targetUser.id })
+                                        else onOpenPremiumStore()
+                                    }
+                                )
+                            }
+                        }
                         item(key = post.id) {
                             val author = users.firstOrNull { it.uid == post.authorId }
                             LaunchedEffect(post.id) {
                                 viewModel.checkPostLiked(post.id)
                                 viewModel.recordPromoView(post)
+                                viewModel.recordPostWatchReward(post)
                             }
                             val pollVotes by remember(post.id, post.pollQuestion) {
                                 if (post.hasPoll()) viewModel.observePollVotes(post.id)
@@ -605,6 +637,9 @@ fun FeedScreen(
                                     viewModel.recordPromoClick(post)
                                     sharingPost = post
                                 },
+                                onGift = if (paidConfig.giftsEnabled && post.authorId != viewModel.currentUserId) {
+                                    { giftingPost = post }
+                                } else null,
                                 onSave = { viewModel.toggleSavePost(post.id, post.id in savedIds) },
                                 onOpenAuthor = {
                                     viewModel.recordPromoClick(post)
@@ -613,7 +648,13 @@ fun FeedScreen(
                                 onInspectBadge = { badge -> inspectingBadge = badge to post.authorName },
                                 onEdit = { editingPost = post },
                                 onDelete = { viewModel.deletePost(post) },
-                                onReport = { reportingPost = post }
+                                onReport = { reportingPost = post },
+                                showTranslateAi = aiConfig.translationEnabled && post.caption.isNotBlank(),
+                                onTranslateCaption = { original, done ->
+                                    viewModel.translateTextWithAi(original) { res ->
+                                        done(res.map { it.text })
+                                    }
+                                }
                             )
                         }
                     }
@@ -661,7 +702,21 @@ fun FeedScreen(
                 val formatted = "[Comentário de @${comment.authorHandle}] $reason" +
                     if (snippet.isNotBlank()) " · \"$snippet\"" else ""
                 viewModel.submitReport("COMMENT", comment.id, formatted.take(300))
-            }
+                if (aiConfig.moderationEnabled && comment.text.isNotBlank()) {
+                    viewModel.scanContentForHumanReview(
+                        contentType = "COMMENT",
+                        contentId = comment.id,
+                        authorId = comment.authorId,
+                        authorHandle = comment.authorHandle,
+                        textToAnalyze = comment.text
+                    ) {}
+                }
+            },
+            onTranslateComment = if (aiConfig.translationEnabled) {
+                { text, done ->
+                    viewModel.translateTextWithAi(text) { res -> done(res.map { it.text }) }
+                }
+            } else null
         )
     }
 
@@ -697,7 +752,46 @@ fun FeedScreen(
                 onStopPromotion = { viewModel.setPostPromoted(post, false) },
                 onDismiss = { promotingPost = null }
             )
+        } else {
+            paidPromotingPost = post
+            promotingPost = null
         }
+    }
+
+    paidPromotingPost?.let { post ->
+        PaidPostPromotionDialog(
+            post = post,
+            config = paidConfig,
+            requireParentalPin = myWallet?.parentalControlEnabled == true && !myWallet?.parentalPinHash.isNullOrBlank(),
+            onDismiss = { paidPromotingPost = null },
+            onSubmit = { label, objective, accountType, hours, pin ->
+                viewModel.submitPaidPromotionOrder(post, label, objective, accountType, hours, pin) { ok ->
+                    if (ok) paidPromotingPost = null
+                }
+            }
+        )
+    }
+
+    giftingPost?.let { post ->
+        SendGiftDialog(
+            recipientName = post.authorName.ifBlank { "Criador" },
+            coinBalance = myWallet?.coinBalance ?: 0L,
+            config = paidConfig,
+            onDismiss = { giftingPost = null },
+            onOpenStore = {
+                giftingPost = null
+                onOpenPremiumStore()
+            },
+            onSend = { gift ->
+                viewModel.sendVirtualGift(
+                    recipientId = post.authorId,
+                    recipientName = post.authorName.ifBlank { "Criador" },
+                    targetType = "POST",
+                    targetId = post.id,
+                    gift = gift
+                ) { ok -> if (ok) giftingPost = null }
+            }
+        )
     }
 
     if (showInsightsSheet) {
@@ -900,12 +994,15 @@ fun PostCard(
     onLike: () -> Unit,
     onComment: () -> Unit,
     onShare: () -> Unit,
+    onGift: (() -> Unit)? = null,
     onSave: () -> Unit,
     onOpenAuthor: () -> Unit,
     onInspectBadge: ((VerificationBadgeType) -> Unit)? = null,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    onReport: () -> Unit
+    onReport: () -> Unit,
+    showTranslateAi: Boolean = false,
+    onTranslateCaption: ((String, (Result<String>) -> Unit) -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var zoomedSlideIndex by remember { mutableStateOf<Int?>(null) }
@@ -1277,6 +1374,16 @@ fun PostCard(
                         modifier = Modifier.size(22.dp)
                     )
                 }
+                if (onGift != null) {
+                    IconButton(onClick = onGift, modifier = Modifier.testTag("gift_post_${post.id}")) {
+                        Icon(
+                            imageVector = Icons.Rounded.CardGiftcard,
+                            contentDescription = "Enviar presente virtual",
+                            tint = ZuppyPink,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.weight(1f))
                 IconButton(onClick = onSave, modifier = Modifier.testTag("save_post_${post.id}")) {
                     Icon(
@@ -1290,8 +1397,18 @@ fun PostCard(
 
             // Caption, @Mentions & #Hashtags
             if (post.caption.isNotBlank()) {
+                var translatedCaption by remember(post.id) { mutableStateOf<String?>(null) }
+                var showingTranslation by remember(post.id) { mutableStateOf(false) }
+                var translating by remember(post.id) { mutableStateOf(false) }
+                var translateError by remember(post.id) { mutableStateOf<String?>(null) }
+
+                val displayCaption = if (showingTranslation && !translatedCaption.isNullOrBlank()) {
+                    translatedCaption!!
+                } else {
+                    post.caption
+                }
                 MentionableText(
-                    text = post.caption,
+                    text = displayCaption,
                     users = allUsers,
                     onOpenProfile = { uid -> onOpenMention?.invoke(uid) },
                     leadingAuthorHandle = post.authorHandle,
@@ -1301,6 +1418,48 @@ fun PostCard(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 14.dp)
                 )
+                if (showingTranslation && !translatedCaption.isNullOrBlank()) {
+                    AiGeneratedBadge(
+                        label = "Traduzido por IA · Zupi",
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                    )
+                }
+                translateError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                    )
+                }
+                if (showTranslateAi && onTranslateCaption != null) {
+                    AiTranslateActionChip(
+                        isLoading = translating,
+                        isShowingTranslation = showingTranslation,
+                        onClick = {
+                            if (showingTranslation) {
+                                showingTranslation = false
+                            } else if (!translatedCaption.isNullOrBlank()) {
+                                showingTranslation = true
+                            } else {
+                                translating = true
+                                translateError = null
+                                onTranslateCaption(post.caption) { res ->
+                                    translating = false
+                                    res.onSuccess {
+                                        translatedCaption = it
+                                        showingTranslation = true
+                                    }.onFailure {
+                                        translateError = it.localizedMessage ?: "Falha na tradução."
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .testTag("translate_post_${post.id}")
+                    )
+                }
             }
 
             if (post.hasPoll()) {
@@ -1426,7 +1585,8 @@ fun CommentsSheet(
     onSend: (String) -> Unit,
     onToggleLikeComment: ((com.example.data.Comment) -> Unit)? = null,
     onReactComment: ((com.example.data.Comment, String) -> Unit)? = null,
-    onReportComment: ((com.example.data.Comment, String) -> Unit)? = null
+    onReportComment: ((com.example.data.Comment, String) -> Unit)? = null,
+    onTranslateComment: ((String, (Result<String>) -> Unit) -> Unit)? = null
 ) {
     val comments by commentsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     var draft by remember { mutableStateOf("") }
@@ -1595,8 +1755,11 @@ fun CommentsSheet(
                                         }
                                     }
                                 }
+                                var translatedComment by remember(c.id) { mutableStateOf<String?>(null) }
+                                var showTransComment by remember(c.id) { mutableStateOf(false) }
+                                var isTransComment by remember(c.id) { mutableStateOf(false) }
                                 MentionableText(
-                                    text = c.text,
+                                    text = if (showTransComment && !translatedComment.isNullOrBlank()) translatedComment!! else c.text,
                                     users = allUsers,
                                     onOpenProfile = { uid -> onOpenProfile?.invoke(uid) },
                                     onOpenHashtag = onOpenHashtag,
@@ -1606,6 +1769,32 @@ fun CommentsSheet(
                                     ),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
+                                if (showTransComment && !translatedComment.isNullOrBlank()) {
+                                    AiGeneratedBadge("Traduzido por IA · Zupi", modifier = Modifier.padding(top = 2.dp))
+                                }
+                                if (onTranslateComment != null && c.text.isNotBlank()) {
+                                    AiTranslateActionChip(
+                                        isLoading = isTransComment,
+                                        isShowingTranslation = showTransComment,
+                                        onClick = {
+                                            if (showTransComment) {
+                                                showTransComment = false
+                                            } else if (!translatedComment.isNullOrBlank()) {
+                                                showTransComment = true
+                                            } else {
+                                                isTransComment = true
+                                                onTranslateComment(c.text) { res ->
+                                                    isTransComment = false
+                                                    res.onSuccess {
+                                                        translatedComment = it
+                                                        showTransComment = true
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
+                                }
 
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,

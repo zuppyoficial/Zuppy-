@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -136,6 +137,8 @@ private enum class AdminTabKey(
     SUPPORT("Moderação", "Central de Ajuda", Icons.Rounded.SupportAgent),
     SEALS("Moderação", "Selos e Verificação", Icons.Rounded.Verified),
     MONETIZATION("Moderação", "Monetização", Icons.Rounded.MonetizationOn),
+    ECONOMY("Moderação", "Economia & Premium", Icons.Rounded.WorkspacePremium),
+    AI("Moderação", "IA & Zupi", Icons.Rounded.AutoAwesome),
     USERS("Moderação", "Usuários", Icons.Rounded.Group),
     APPEALS("Moderação", "Apelações", Icons.Rounded.Gavel),
     POSTS("Moderação", "Publicações", Icons.Rounded.GridView),
@@ -213,6 +216,7 @@ fun AdminScreen(
     val mzPayouts by viewModel.adminPayoutRequestsState.collectAsStateWithLifecycle()
     val mzAppeals by viewModel.adminMonetizationAppealsState.collectAsStateWithLifecycle()
     val mzViewEvents by viewModel.adminMonetizationViewEventsState.collectAsStateWithLifecycle()
+    val mzEngagementRewards by viewModel.adminEngagementRewardsState.collectAsStateWithLifecycle()
     val pendingMzCount = remember(mzAccounts, mzPayouts, mzAppeals) {
         mzAccounts.count { it.status == "PENDING" } +
             mzPayouts.count { it.status == "PENDING" || it.status == "APPROVED" } +
@@ -222,6 +226,27 @@ fun AdminScreen(
     var mzStatusDialogTarget by remember { mutableStateOf<Pair<CreatorMonetizationAccount, String>?>(null) }
     var mzPayoutDialogTarget by remember { mutableStateOf<Pair<PayoutRequest, String>?>(null) }
     var mzAppealDialogTarget by remember { mutableStateOf<Pair<MonetizationAppeal, Boolean>?>(null) }
+    val ecoConfig by viewModel.paidEconomyConfigState.collectAsStateWithLifecycle()
+    val ecoAds by viewModel.sponsoredAdsState.collectAsStateWithLifecycle()
+    val ecoReceipts by viewModel.adminReceiptsState.collectAsStateWithLifecycle()
+    val ecoPromoOrders by viewModel.adminPromotionOrdersState.collectAsStateWithLifecycle()
+    val ecoPremiumSubs by viewModel.adminPremiumSubsState.collectAsStateWithLifecycle()
+    val ecoGifts by viewModel.adminGiftsState.collectAsStateWithLifecycle()
+    val ecoCreatorSubs by viewModel.adminCreatorSubsState.collectAsStateWithLifecycle()
+    val ecoLatestPool by viewModel.latestCreatorPoolState.collectAsStateWithLifecycle()
+    val pendingEcoCount = remember(ecoReceipts, ecoPromoOrders) {
+        ecoReceipts.count { it.status == "REFUND_REQUESTED" } +
+            ecoPromoOrders.count { it.status == "PENDING_REVIEW" }
+    }
+    var ecoSubTab by remember { mutableStateOf("PLANS") }
+    val aiConfig by viewModel.aiConfigState.collectAsStateWithLifecycle()
+    val aiFlags by viewModel.adminAiModerationFlagsState.collectAsStateWithLifecycle()
+    val aiTickets by viewModel.adminAiSupportTicketsState.collectAsStateWithLifecycle()
+    val aiLogs by viewModel.adminAiDecisionLogsState.collectAsStateWithLifecycle()
+    val pendingAiCount = remember(aiFlags, aiTickets) {
+        aiFlags.count { it.status == "PENDING_REVIEW" } + aiTickets.count { it.status != "RESOLVED" }
+    }
+    var aiSubTab by remember { mutableStateOf("CONFIG") }
 
     val canUsers = currentAdmin?.hasPermission(AdminPermission.MANAGE_USERS) == true
     val canReports = currentAdmin?.hasPermission(AdminPermission.MANAGE_REPORTS) == true
@@ -333,7 +358,7 @@ fun AdminScreen(
 
     val navItems = remember(
         canStats, canReports, canSeals, canUsers, isPrincipal, canPosts,
-        canStoriesReels, canComments, canAudit, pendingReportsCount, pendingSeals.size, pendingMzCount, pendingSupportCount, pendingAppealsCount, totalAlerts
+        canStoriesReels, canComments, canAudit, pendingReportsCount, pendingSeals.size, pendingMzCount, pendingEcoCount, pendingAiCount, pendingSupportCount, pendingAppealsCount, totalAlerts
     ) {
         buildList {
             if (canStats) {
@@ -344,7 +369,11 @@ fun AdminScreen(
             if (canReports) add(AdminNavItem(AdminTabKey.REPORTS, pendingReportsCount))
             add(AdminNavItem(AdminTabKey.SUPPORT, pendingSupportCount))
             if (canSeals) add(AdminNavItem(AdminTabKey.SEALS, pendingSeals.size))
-            if (isPrincipal || canSeals || canUsers) add(AdminNavItem(AdminTabKey.MONETIZATION, pendingMzCount))
+            if (isPrincipal || canSeals || canUsers) {
+                add(AdminNavItem(AdminTabKey.MONETIZATION, pendingMzCount))
+                add(AdminNavItem(AdminTabKey.ECONOMY, pendingEcoCount))
+                add(AdminNavItem(AdminTabKey.AI, pendingAiCount))
+            }
             if (canUsers || isPrincipal) {
                 add(AdminNavItem(AdminTabKey.USERS))
                 add(AdminNavItem(AdminTabKey.APPEALS, pendingAppealsCount))
@@ -909,6 +938,7 @@ fun AdminScreen(
                             payoutRequests = mzPayouts,
                             appeals = mzAppeals,
                             viewEvents = mzViewEvents,
+                            engagementRewards = mzEngagementRewards,
                             subTab = mzSubTab,
                             onSelectSubTab = { mzSubTab = it },
                             onSaveConfig = { viewModel.adminSaveMonetizationConfig(it) },
@@ -927,6 +957,60 @@ fun AdminScreen(
                             onOpenStatusReasonDialog = { acc, newStatus ->
                                 mzStatusDialogTarget = acc to newStatus
                             }
+                        )
+
+                        AdminTabKey.ECONOMY -> adminEconomyTab(
+                            isPrincipal = isPrincipal,
+                            config = ecoConfig,
+                            ads = ecoAds,
+                            receipts = ecoReceipts,
+                            promoOrders = ecoPromoOrders,
+                            premiumSubs = ecoPremiumSubs,
+                            gifts = ecoGifts,
+                            creatorSubs = ecoCreatorSubs,
+                            viewEvents = mzViewEvents,
+                            latestPool = ecoLatestPool,
+                            subTab = ecoSubTab,
+                            onSelectSubTab = { ecoSubTab = it },
+                            onSaveConfig = { viewModel.adminSaveEconomyConfig(it) },
+                            onSaveAd = { viewModel.adminSaveSponsoredAd(it) },
+                            onToggleAdStatus = { id, status -> viewModel.adminToggleAdStatus(id, status) },
+                            onDeleteAd = { id -> viewModel.adminDeleteAd(id) },
+                            onProcessRefund = { rec, approve, note -> viewModel.adminProcessRefund(rec, approve, note) },
+                            onUpdatePromoOrder = { id, status, note -> viewModel.adminUpdatePromotionOrderStatus(id, status, note) },
+                            onPublishPool = { month, gross, pct, bonus, views ->
+                                viewModel.adminPublishMonthlyCreatorPool(month, gross, pct, bonus, views)
+                            }
+                        )
+
+                        AdminTabKey.AI -> adminAiTab(
+                            config = aiConfig,
+                            flags = aiFlags,
+                            tickets = aiTickets,
+                            logs = aiLogs,
+                            subTab = aiSubTab,
+                            onSelectSubTab = { aiSubTab = it },
+                            onSaveConfig = { viewModel.adminSaveAiConfig(it) },
+                            onRunManualScan = { text, onDone ->
+                                viewModel.scanContentForHumanReview(
+                                    contentType = "MANUAL_CHECK",
+                                    contentId = "admin_${System.currentTimeMillis()}",
+                                    authorId = "",
+                                    authorHandle = "verificacao_manual",
+                                    textToAnalyze = text
+                                ) { res ->
+                                    res.onSuccess { r ->
+                                        onDone(
+                                            if (r.flagged) "Sinalizado: ${com.example.ai.ZupiAiFormatting.categoryLabel(r.category)} (${com.example.ai.ZupiAiFormatting.severityLabel(r.severity)}, ${r.confidencePercent}%). Enviado para revisão humana — sem banimento automático."
+                                            else "Sem violação detectada (${r.confidencePercent}% de confiança)."
+                                        )
+                                    }.onFailure { err ->
+                                        onDone(err.localizedMessage ?: "Falha na triagem IA.")
+                                    }
+                                }
+                            },
+                            onReviewFlag = { id, status, notes -> viewModel.adminReviewAiFlag(id, status, notes) },
+                            onReplyTicket = { id, reply, status -> viewModel.adminReplyAiSupportTicket(id, reply, status) }
                         )
 
                         AdminTabKey.USERS -> adminUsersManagementTab(

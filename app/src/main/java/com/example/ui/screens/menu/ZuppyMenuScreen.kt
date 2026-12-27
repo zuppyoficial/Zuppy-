@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.History
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SupervisorAccount
 import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -81,6 +83,8 @@ fun ZuppyMenuScreen(
     onOpenAdmin: () -> Unit,
     onOpenVerification: () -> Unit,
     onOpenMonetization: () -> Unit = {},
+    onOpenPremiumStore: () -> Unit = {},
+    onOpenZupiAssistant: (Int) -> Unit = {},
     onSwitchAccount: () -> Unit = {},
     onOpenUserProfile: (String) -> Unit = {}
 ) {
@@ -115,6 +119,7 @@ fun ZuppyMenuScreen(
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val pendingAdminInvite by viewModel.pendingAdminInvite.collectAsStateWithLifecycle()
     val myMonetizationAccount by viewModel.myMonetizationAccountState.collectAsStateWithLifecycle()
+    val myPremium by viewModel.myPremiumState.collectAsStateWithLifecycle()
     val canSeeAdmin = isAdmin || pendingAdminInvite != null
     val unreadSupportCount = (supportTicketsState as? UiState.Success)?.data.orEmpty().count { it.unreadByUser }
 
@@ -243,6 +248,25 @@ fun ZuppyMenuScreen(
                                 accent = if (myMonetizationAccount?.isRestricted == true) ZuppyCoral else ZuppyMint,
                                 tag = "menu_monetization",
                                 onClick = onOpenMonetization
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            MenuNavRow(
+                                icon = Icons.Rounded.WorkspacePremium,
+                                title = "Zuppy Premium & Loja",
+                                subtitle = if (myPremium?.isActive == true) "Premium ativo · moedas, recibos e parental"
+                                else "Planos, moedas, temas e recibos",
+                                accent = ZuppyViolet,
+                                tag = "menu_premium_store",
+                                onClick = onOpenPremiumStore
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            MenuNavRow(
+                                icon = Icons.Rounded.AutoAwesome,
+                                title = "Zupi IA (Assistente & Suporte)",
+                                subtitle = "Legendas, ideias, tradução, suporte e privacidade",
+                                accent = ZuppyMint,
+                                tag = "menu_zupi_ai",
+                                onClick = { onOpenZupiAssistant(0) }
                             )
                         }
                     }

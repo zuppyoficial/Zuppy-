@@ -77,8 +77,14 @@ import com.example.ui.components.ZuppyMediaImage
 import com.example.ui.components.applyMentionSuggestion
 import androidx.compose.runtime.rememberCoroutineScope
 import com.example.ui.components.extractActiveMentionQuery
+import com.example.ai.ZupiCreativeDraft
+import com.example.ai.ZupiCreativeKind
+import com.example.ui.components.AiGeneratedBadge
+import com.example.ui.components.ZupiFoxAvatar
+import com.example.ui.components.ZupiQuickComposerDialog
 import com.example.ui.theme.ZuppyMint
 import com.example.util.MediaCompressor
+import android.graphics.BitmapFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -119,6 +125,18 @@ fun CreateContentSheet(
     var draftMessage by remember { mutableStateOf<String?>(null) }
 
     val selectedMedia = remember { mutableStateListOf<String>() }
+    val aiConfig by viewModel.aiConfigState.collectAsStateWithLifecycle()
+    var showZupiDialog by remember { mutableStateOf(false) }
+    var zupiIsGenerating by remember { mutableStateOf(false) }
+    var zupiError by remember { mutableStateOf<String?>(null) }
+    var zupiDraft by remember { mutableStateOf<ZupiCreativeDraft?>(null) }
+    var usedZupiSuggestion by remember { mutableStateOf(false) }
+    var aiAltText by remember { mutableStateOf("") }
+    var isDescribingPhoto by remember { mutableStateOf(false) }
+    var aiAltError by remember { mutableStateOf<String?>(null) }
+    var aiVideoCaption by remember { mutableStateOf("") }
+    var isGeneratingVideoCaption by remember { mutableStateOf(false) }
+    var aiVideoError by remember { mutableStateOf<String?>(null) }
 
     // Zero-permission Android Photo Picker (photos only from device gallery)
     val singlePhotoPicker = rememberLauncherForActivityResult(
@@ -360,6 +378,153 @@ fun CreateContentSheet(
                         }
                     }
                 }
+            }
+
+            if (aiConfig.assistantEnabled) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF131A3A),
+                    border = BorderStroke(1.dp, Color(0xFF7C3AED).copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            zupiError = null
+                            showZupiDialog = true
+                        }
+                        .testTag("open_zupi_composer_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ZupiFoxAvatar(size = 34.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Criar legenda, hashtags ou ideias com a Zupi",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                "Sugestão gerada por IA · sempre editável",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF00D4FF)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (aiConfig.accessibilityEnabled && selectedMedia.isNotEmpty() && mode != 2) {
+                OutlinedButton(
+                    enabled = !isDescribingPhoto,
+                    onClick = {
+                        isDescribingPhoto = true
+                        aiAltError = null
+                        val firstUri = selectedMedia.first()
+                        scope.launch {
+                            val bmp = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    context.contentResolver.openInputStream(Uri.parse(firstUri))?.use { input ->
+                                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                                        BitmapFactory.decodeStream(input, null, opts)
+                                    }
+                                }.getOrNull()
+                            }
+                            if (bmp == null) {
+                                isDescribingPhoto = false
+                                aiAltError = "Não foi possível ler a imagem selecionada."
+                            } else {
+                                viewModel.describePhotoWithAi(bmp, caption) { res ->
+                                    isDescribingPhoto = false
+                                    res.onSuccess { aiAltText = it.text }
+                                        .onFailure { aiAltError = it.localizedMessage ?: "Erro ao descrever imagem." }
+                                }
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("ai_describe_photo_button")
+                ) {
+                    Text(
+                        if (isDescribingPhoto) "Gerando descrição de acessibilidade..."
+                        else "Descrever foto para acessibilidade (IA)"
+                    )
+                }
+                aiAltError?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
+                if (aiAltText.isNotBlank()) {
+                    AiGeneratedBadge("Descrição gerada por IA (alt-text)")
+                    OutlinedTextField(
+                        value = aiAltText,
+                        onValueChange = { aiAltText = it },
+                        label = { Text("Descrição de acessibilidade (editável)") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            if (aiConfig.videoCaptionsEnabled && mode == 2) {
+                OutlinedButton(
+                    enabled = !isGeneratingVideoCaption,
+                    onClick = {
+                        isGeneratingVideoCaption = true
+                        aiVideoError = null
+                        val firstUri = selectedMedia.firstOrNull()
+                        scope.launch {
+                            val bmp = if (firstUri != null) withContext(Dispatchers.IO) {
+                                runCatching {
+                                    context.contentResolver.openInputStream(Uri.parse(firstUri))?.use { input ->
+                                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                                        BitmapFactory.decodeStream(input, null, opts)
+                                    }
+                                }.getOrNull()
+                            } else null
+                            viewModel.generateVideoCaptionsWithAi(
+                                contextText = caption.ifBlank { "Vídeo curto no Zuppy" },
+                                musicInfo = "$musicTitle - $musicArtist",
+                                coverBitmap = bmp
+                            ) { res ->
+                                isGeneratingVideoCaption = false
+                                res.onSuccess { aiVideoCaption = it.text }
+                                    .onFailure { aiVideoError = it.localizedMessage ?: "Erro ao gerar legendas." }
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("ai_video_caption_button")
+                ) {
+                    Text(
+                        if (isGeneratingVideoCaption) "Gerando legenda automática..."
+                        else "Gerar legenda automática do vídeo (IA)"
+                    )
+                }
+                aiVideoError?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
+                if (aiVideoCaption.isNotBlank()) {
+                    AiGeneratedBadge("Legenda gerada por IA (edite antes de usar)")
+                    OutlinedTextField(
+                        value = aiVideoCaption,
+                        onValueChange = { aiVideoCaption = it },
+                        label = { Text("Legendas do vídeo") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            if (usedZupiSuggestion) {
+                AiGeneratedBadge("Sugerido por IA · Zupi (revisado por você)")
             }
 
             OutlinedTextField(
@@ -616,5 +781,41 @@ fun CreateContentSheet(
                 )
             }
         }
+    }
+
+    if (showZupiDialog) {
+        val initialKind = when (mode) {
+            1 -> ZupiCreativeKind.STORY
+            2 -> ZupiCreativeKind.VIDEO_SCRIPT
+            else -> if (enablePoll) ZupiCreativeKind.POLL else ZupiCreativeKind.CAPTION
+        }
+        ZupiQuickComposerDialog(
+            initialKind = initialKind,
+            isGenerating = zupiIsGenerating,
+            error = zupiError,
+            draft = zupiDraft,
+            onGenerate = { kind, topic, tone ->
+                zupiIsGenerating = true
+                zupiError = null
+                viewModel.zupiGenerateCreative(kind, topic, tone) { res ->
+                    zupiIsGenerating = false
+                    res.onSuccess { zupiDraft = it }
+                        .onFailure { zupiError = it.localizedMessage ?: "Não foi possível gerar sugestão." }
+                }
+            },
+            onApply = { appliedCaption, appliedPollQ, appliedPollOpts ->
+                if (appliedCaption.isNotBlank()) caption = appliedCaption
+                if (appliedPollQ.isNotBlank() && appliedPollOpts.size >= 2) {
+                    enablePoll = true
+                    pollQuestion = appliedPollQ
+                    pollOptions.clear()
+                    pollOptions.addAll(appliedPollOpts.take(4))
+                    while (pollOptions.size < 2) pollOptions.add("")
+                }
+                usedZupiSuggestion = true
+                showZupiDialog = false
+            },
+            onDismiss = { showZupiDialog = false }
+        )
     }
 }

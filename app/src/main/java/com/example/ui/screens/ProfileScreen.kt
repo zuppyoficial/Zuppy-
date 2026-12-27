@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Insights
@@ -57,7 +58,9 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwitchAccount
+import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -138,6 +141,8 @@ import com.example.ui.theme.ZuppyDarkSurface
 import com.example.ui.theme.ZuppyDarkSurfaceVariant
 import com.example.ui.theme.ZuppyNeonBlue
 import com.example.ui.theme.ZuppyPink
+import com.example.ui.components.CreatorClubSubscribeDialog
+import com.example.ui.components.SendGiftDialog
 import com.example.ui.theme.ZuppyStoryBrush
 import com.example.ui.theme.ZuppyViolet
 import com.example.ui.theme.ZuppyVioletSoft
@@ -153,6 +158,8 @@ fun ProfileScreen(
     onOpenAdmin: () -> Unit,
     onOpenVerification: () -> Unit,
     onOpenMonetization: () -> Unit = {},
+    onOpenPremiumStore: () -> Unit = {},
+    onOpenWallet: () -> Unit = {},
     onOpenMenu: () -> Unit = {},
     onSwitchAccount: () -> Unit = {},
     onOpenStory: (Story) -> Unit,
@@ -172,6 +179,13 @@ fun ProfileScreen(
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val pendingAdminInvite by viewModel.pendingAdminInvite.collectAsStateWithLifecycle()
     val myMonetizationAccount by viewModel.myMonetizationAccountState.collectAsStateWithLifecycle()
+    val myPremium by viewModel.myPremiumState.collectAsStateWithLifecycle()
+    val myWallet by viewModel.myWalletState.collectAsStateWithLifecycle()
+    val myEngagementRewards by viewModel.myEngagementRewardsState.collectAsStateWithLifecycle()
+    val paidConfig by viewModel.paidEconomyConfigState.collectAsStateWithLifecycle()
+    val myCreatorSubs by viewModel.myCreatorSubscriptionsState.collectAsStateWithLifecycle()
+    var showGiftDialog by remember { mutableStateOf(false) }
+    var showClubDialog by remember { mutableStateOf(false) }
     val canSeeAdmin = isAdmin || pendingAdminInvite != null
 
     val uid = targetUid ?: viewModel.currentUserId
@@ -601,6 +615,91 @@ fun ProfileScreen(
                                 }
                             }
 
+                            // Dedicated Carteira & Extrato card on own profile
+                            val accumulatedBrlCents = remember(myEngagementRewards) {
+                                myEngagementRewards.filter { it.status == "CREDITED" }.sumOf { it.amountCents }
+                            }
+                            val todayBrlKey = remember {
+                                java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+                            }
+                            val todayBrlCents = remember(myEngagementRewards, todayBrlKey) {
+                                myEngagementRewards.filter { it.status == "CREDITED" && it.dayKey == todayBrlKey }.sumOf { it.amountCents }
+                            }
+                            val walletEligible = remember(myMonetizationAccount, myEngagementRewards, follows, posts) {
+                                viewModel.computeRewardsEligibility().allEligible
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MzNavyCard,
+                                border = BorderStroke(
+                                    1.dp,
+                                    androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                        listOf(MzNeonBlue.copy(alpha = 0.65f), MzPink.copy(alpha = 0.45f))
+                                    )
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onOpenWallet() }
+                                    .testTag("profile_wallet_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(MzNeonBlue.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AccountBalanceWallet,
+                                            contentDescription = "Carteira e Extrato",
+                                            tint = MzNeonBlue,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "Carteira & Extrato",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(99.dp),
+                                                color = (if (walletEligible) MzEmerald else MzAmber).copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = if (walletEligible) "Liberado" else "18+ · 30d",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (walletEligible) MzEmerald else MzAmber,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "${com.example.data.MonetizationFormatting.formatCentsBrl(accumulatedBrlCents)} · ${myWallet?.coinBalance ?: 0L} moedas" +
+                                                if (todayBrlCents > 0L) " · Hoje +${com.example.data.MonetizationFormatting.formatCentsBrl(todayBrlCents)}" else "",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MzEmerald
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MzNeonBlue
+                                    )
+                                }
+                            }
+
                             // Monetização button exclusively on own profile for approved (or restricted to appeal) creators
                             if (myMonetizationAccount?.isApproved == true || myMonetizationAccount?.isRestricted == true) {
                                 val restricted = myMonetizationAccount?.isRestricted == true
@@ -648,6 +747,41 @@ fun ProfileScreen(
                                             tint = if (restricted) MzPink else MzNeonBlue
                                         )
                                     }
+                                }
+                            }
+
+                            // Zuppy Premium & Loja shortcut on own profile
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MzNavyCard,
+                                border = BorderStroke(1.dp, MzViolet.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onOpenPremiumStore() }
+                                    .testTag("profile_premium_store_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.WorkspacePremium, "Zuppy Premium", tint = MzPink, modifier = Modifier.size(22.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (myPremium?.isActive == true) "Zuppy Premium Ativo" else "Zuppy Premium & Loja",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            text = myPremium?.profileTagline?.takeIf { myPremium?.isActive == true && it.isNotBlank() }
+                                                ?: "${myWallet?.coinBalance ?: 0L} moedas · temas e ícones exclusivos",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MzMuted
+                                        )
+                                    }
+                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MzNeonBlue)
                                 }
                             }
 
@@ -803,6 +937,70 @@ fun ProfileScreen(
                             IconButton(onClick = { showReportDialog = true }) {
                                 Icon(Icons.Rounded.Flag, "Denunciar usuário", tint = ZuppyPink)
                             }
+                        }
+                        val alreadySubscribedToCreator = myCreatorSubs.any { it.creatorId == uid && it.isActive }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showGiftDialog = true },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MzPink.copy(alpha = 0.7f)),
+                                colors = ButtonDefaults.outlinedButtonColors(containerColor = MzNavyCard, contentColor = Color.White),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("profile_gift_button")
+                            ) {
+                                Icon(Icons.Rounded.CardGiftcard, null, tint = MzPink, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Presentear", maxLines = 1)
+                            }
+                            Button(
+                                onClick = {
+                                    if (alreadySubscribedToCreator) onOpenPremiumStore() else showClubDialog = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (alreadySubscribedToCreator) MzEmerald else MzViolet,
+                                    contentColor = if (alreadySubscribedToCreator) Color.Black else Color.White
+                                ),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("profile_club_button")
+                            ) {
+                                Icon(Icons.Rounded.WorkspacePremium, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (alreadySubscribedToCreator) "No Clube" else "Assinar Clube", maxLines = 1)
+                            }
+                        }
+                        if (showGiftDialog) {
+                            SendGiftDialog(
+                                recipientName = profile.displayName.ifBlank { profile.handle },
+                                coinBalance = myWallet?.coinBalance ?: 0L,
+                                config = paidConfig,
+                                onDismiss = { showGiftDialog = false },
+                                onOpenStore = {
+                                    showGiftDialog = false
+                                    onOpenPremiumStore()
+                                },
+                                onSend = { gift ->
+                                    viewModel.sendVirtualGift(
+                                        recipientId = uid,
+                                        recipientName = profile.displayName.ifBlank { profile.handle },
+                                        targetType = "PROFILE",
+                                        targetId = uid,
+                                        gift = gift
+                                    ) { ok -> if (ok) showGiftDialog = false }
+                                }
+                            )
+                        }
+                        if (showClubDialog) {
+                            CreatorClubSubscribeDialog(
+                                creator = profile,
+                                config = paidConfig,
+                                requireParentalPin = myWallet?.parentalControlEnabled == true && !myWallet?.parentalPinHash.isNullOrBlank(),
+                                onDismiss = { showClubDialog = false },
+                                onConfirm = { pin ->
+                                    viewModel.subscribeToCreator(profile, pin) { ok -> if (ok) showClubDialog = false }
+                                }
+                            )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(

@@ -25,7 +25,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.rounded.Pix
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Toll
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.MonetizationConfig
 import com.example.data.MonetizationFormatting
 import com.example.data.UiState
+import com.example.data.UserRewardSummary
 import com.example.data.VideoMonetizationBreakdown
 import com.example.ui.ZuppyViewModel
 import java.text.SimpleDateFormat
@@ -86,6 +90,10 @@ fun MonetizationScreen(
     val viewEvents by viewModel.myMonetizationViewEventsState.collectAsStateWithLifecycle()
     val payoutRequests by viewModel.myPayoutRequestsState.collectAsStateWithLifecycle()
     val appeals by viewModel.myMonetizationAppealsState.collectAsStateWithLifecycle()
+    val latestPool by viewModel.latestCreatorPoolState.collectAsStateWithLifecycle()
+    val engagementRewards by viewModel.myEngagementRewardsState.collectAsStateWithLifecycle()
+    val paidConfig by viewModel.paidEconomyConfigState.collectAsStateWithLifecycle()
+    val myWallet by viewModel.myWalletState.collectAsStateWithLifecycle()
     val usersState by viewModel.usersState.collectAsStateWithLifecycle()
     val followsState by viewModel.followsState.collectAsStateWithLifecycle()
     val reelsState by viewModel.reelsState.collectAsStateWithLifecycle()
@@ -131,6 +139,18 @@ fun MonetizationScreen(
 
     val validEventsCount = remember(viewEvents) { viewEvents.count { it.status == "VALID" }.toLong() }
     val blockedEventsCount = remember(viewEvents) { viewEvents.count { it.status != "VALID" }.toLong() }
+    val todayDayKey = remember { SimpleDateFormat("yyyyMMdd", Locale.US).format(Date()) }
+    val rewardSummary = remember(engagementRewards, todayDayKey) {
+        val credited = engagementRewards.filter { it.status == "CREDITED" }
+        UserRewardSummary(
+            totalCreditedCents = credited.sumOf { it.amountCents },
+            todayCreditedCents = credited.filter { it.dayKey == todayDayKey }.sumOf { it.amountCents },
+            watchCount = credited.count { it.actionType == "WATCH" },
+            commentCount = credited.count { it.actionType == "COMMENT" },
+            likeCount = credited.count { it.actionType == "LIKE" },
+            blockedCount = engagementRewards.count { it.status != "CREDITED" }
+        )
+    }
 
     var showPayoutDialog by remember { mutableStateOf(false) }
     var showWithdrawDialog by remember { mutableStateOf(false) }
@@ -177,7 +197,7 @@ fun MonetizationScreen(
                         color = Color.White
                     )
                     Text(
-                        text = "${MonetizationFormatting.formatCentsBrl(config.ratePerViewCents)} por visualização válida em Zuppy Vídeo",
+                        text = "Fundo mensal variável alimentado por parte da receita da Zuppy",
                         style = MaterialTheme.typography.labelSmall,
                         color = MzNeonBlue
                     )
@@ -207,10 +227,213 @@ fun MonetizationScreen(
                         Icon(Icons.Rounded.Info, null, tint = MzNeonBlue, modifier = Modifier.size(18.dp))
                         Text(
                             text = config.disclaimerText.ifBlank {
-                                "Os valores dependem exclusivamente de visualizações válidas e auditoria antifraude. Não há garantia de ganhos."
+                                "A monetização funciona por fundo mensal alimentado por parte da receita da Zuppy. Não há valor fixo por visualização (como R$ 0,05) nem garantia de ganhos."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.9f)
+                        )
+                    }
+                }
+            }
+
+            latestPool?.let { pool ->
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MzNavyCard,
+                        border = BorderStroke(1.dp, MzNeonBlue.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Fundo Mensal de Criadores (${pool.monthKey})",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MzNeonBlue
+                            )
+                            Text(
+                                text = "Fundo estimado: ${MonetizationFormatting.formatCentsBrl(pool.totalPoolCents)} (${pool.revenueSharePercent}% da receita elegível + bônus)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Visualizações qualificadas no mês: ${pool.totalQualifiedViews} · Rateio proporcional sujeito à auditoria antifraude.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MzMuted
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Recompensas de Engajamento & Moedas por Publicação
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MzNavyCard,
+                    border = BorderStroke(1.dp, MzPink.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("engagement_rewards_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.MonetizationOn, null, tint = MzPink, modifier = Modifier.size(20.dp))
+                                Text(
+                                    text = "Recompensas de Engajamento",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = Color.White
+                                )
+                            }
+                            StatusPill(status = if (config.engagementRewardsEnabled) "APPROVED" else "SUSPENDED")
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MzNavyElevated,
+                                border = BorderStroke(1.dp, MzNeonBlue.copy(alpha = 0.35f)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text("Saldo acumulado", style = MaterialTheme.typography.labelSmall, color = MzMuted)
+                                    Text(
+                                        MonetizationFormatting.formatCentsBrl(rewardSummary.totalCreditedCents),
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
+                                        color = MzNeonBlue
+                                    )
+                                    Text(
+                                        "Hoje: ${MonetizationFormatting.formatCentsBrl(rewardSummary.todayCreditedCents)} / ${MonetizationFormatting.formatCentsBrl(config.dailyEngagementCapCents)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MzNavyElevated,
+                                border = BorderStroke(1.dp, MzViolet.copy(alpha = 0.45f)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text("Moedas Zuppy", style = MaterialTheme.typography.labelSmall, color = MzMuted)
+                                    Text(
+                                        "${myWallet?.coinBalance ?: 0L} moedas",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
+                                        color = MzPink
+                                    )
+                                    Text(
+                                        "+${paidConfig.postPublishCoinsReward} por post (máx. ${paidConfig.dailyPostCoinsLimit}/dia)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                Triple(Icons.Rounded.PlayCircle, "Assistir", "${MonetizationFormatting.formatCentsBrl(config.watchRewardCents)} (${rewardSummary.watchCount})"),
+                                Triple(Icons.Rounded.ChatBubbleOutline, "Comentar", "${MonetizationFormatting.formatCentsBrl(config.commentRewardCents)} (${rewardSummary.commentCount})"),
+                                Triple(Icons.Rounded.Favorite, "Curtir", "${MonetizationFormatting.formatCentsBrl(config.likeRewardCents)} (${rewardSummary.likeCount})")
+                            ).forEach { (icon, title, subtitle) ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.White.copy(alpha = 0.05f),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(icon, title, tint = MzNeonBlue, modifier = Modifier.size(16.dp))
+                                        Text(title, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                                        Text(
+                                            subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MzEmerald,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Toll, null, tint = MzPink, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = "Cada publicação nova rende +${paidConfig.postPublishCoinsReward} moedas Zuppy automaticamente (até ${paidConfig.dailyPostCoinsLimit} posts/dia). Para ganhar em reais: 18+ anos e conta engajada nos últimos ${config.minEngagedDaysWindow} dias.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.88f)
+                            )
+                        }
+
+                        if (engagementRewards.isNotEmpty()) {
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                            Text(
+                                "Histórico recente de engajamento",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MzNeonBlue
+                            )
+                            engagementRewards.take(5).forEach { ev ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            MonetizationFormatting.engagementActionLabel(ev.actionType),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            "${MonetizationFormatting.engagementStatusLabel(ev.status)}${ev.createdAt?.toDate()?.let { " · ${dateFmt.format(it)}" }.orEmpty()}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (ev.status == "CREDITED") MzMuted else MzAmber
+                                        )
+                                    }
+                                    Text(
+                                        text = if (ev.status == "CREDITED") "+${MonetizationFormatting.formatCentsBrl(ev.amountCents)}" else "R$ 0,00",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (ev.status == "CREDITED") MzEmerald else MzMuted
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "Antifraude: 1 recompensa por publicação e por tipo de ação, sem autoengajamento e sujeito ao limite diário (${rewardSummary.blockedCount} bloqueadas).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MzMuted
                         )
                     }
                 }

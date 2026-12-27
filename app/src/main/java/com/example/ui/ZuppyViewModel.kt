@@ -1,8 +1,20 @@
 package com.example.ui
 
+import android.graphics.Bitmap
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiDecisionLog
+import com.example.ai.AiModerationFlag
+import com.example.ai.AiModerationResult
+import com.example.ai.AiPlatformConfig
+import com.example.ai.AiSupportReply
+import com.example.ai.AiSupportTicket
+import com.example.ai.AiTextResult
+import com.example.ai.UserAiPrivacySettings
+import com.example.ai.ZupiAiRepository
+import com.example.ai.ZupiCreativeDraft
+import com.example.ai.ZupiCreativeKind
 import com.example.data.AdminAuditLog
 import com.example.data.AdminCheckState
 import com.example.data.AdminCommentItem
@@ -27,6 +39,7 @@ import com.example.data.LegalRepository
 import com.example.data.LocalConsentDraftStore
 import com.example.data.CreatorMonetizationAccount
 import com.example.data.CreatorPayoutAccount
+import com.example.data.EngagementRewardEvent
 import com.example.data.ModerationAppeal
 import com.example.data.MonetizationAppeal
 import com.example.data.MonetizationConfig
@@ -34,9 +47,22 @@ import com.example.data.MonetizationEligibilityCheck
 import com.example.data.MonetizationFormatting
 import com.example.data.MonetizationRepository
 import com.example.data.MonetizationViewEvent
+import com.example.data.CreatorPoolSnapshot
+import com.example.data.CreatorSubscription
+import com.example.data.GiftTransaction
 import com.example.data.OfficialAnnouncement
+import com.example.data.PaidEconomyConfig
+import com.example.data.PaidFeaturesRepository
+import com.example.data.PaidFormatting
 import com.example.data.PayoutRequest
 import com.example.data.PlatformSettings
+import com.example.data.PostPromotionOrder
+import com.example.data.PurchaseReceipt
+import com.example.data.RewardsEligibilityStatus
+import com.example.data.SponsoredAd
+import com.example.data.UserPremiumSubscription
+import com.example.data.UserWallet
+import com.example.data.VirtualGiftItem
 import com.example.data.PollVote
 import com.example.data.Post
 import com.example.data.Reel
@@ -87,7 +113,9 @@ class ZuppyViewModel(
     private val repository: ZuppyRepository,
     val currentUser: FirebaseUser,
     private val legalRepository: LegalRepository? = null,
-    private val monetizationRepository: MonetizationRepository? = null
+    private val monetizationRepository: MonetizationRepository? = null,
+    private val paidRepository: PaidFeaturesRepository? = null,
+    private val aiRepository: ZupiAiRepository? = null
 ) : ViewModel() {
 
     val currentUserId: String = currentUser.uid
@@ -688,6 +716,9 @@ class ZuppyViewModel(
         }
     }
 
+    private var rewardedPostsDayKey: String = ""
+    private var rewardedPostsTodayCount: Int = 0
+
     fun createPost(
         caption: String,
         location: String,
@@ -699,12 +730,32 @@ class ZuppyViewModel(
         viewModelScope.launch {
             repository.createPost(currentProfile, caption, location, mediaKeys, mediaType, pollQuestion, pollOptions)
                 .onSuccess {
-                    emitMessage(
-                        if (pollQuestion.isNotBlank() && pollOptions.count { it.isNotBlank() } >= 2) {
-                            "Publicação com enquete criada!"
-                        } else {
-                            "Publicação criada com sucesso!"
+                    val ecoCfg = paidEconomyConfigState.value
+                    val today = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+                    if (rewardedPostsDayKey != today) {
+                        rewardedPostsDayKey = today
+                        rewardedPostsTodayCount = 0
+                    }
+                    var coinsEarned = 0L
+                    if (ecoCfg.postPublishCoinsReward > 0L && rewardedPostsTodayCount < ecoCfg.dailyPostCoinsLimit) {
+                        paidRepository?.grantPostPublishCoins(
+                            wallet = myWalletState.value,
+                            coins = ecoCfg.postPublishCoinsReward
+                        )?.onSuccess { granted ->
+                            if (granted > 0L) {
+                                rewardedPostsTodayCount++
+                                coinsEarned = granted
+                            }
                         }
+                    }
+                    val baseMsg = if (pollQuestion.isNotBlank() && pollOptions.count { it.isNotBlank() } >= 2) {
+                        "Publicação com enquete criada!"
+                    } else {
+                        "Publicação criada com sucesso!"
+                    }
+                    emitMessage(
+                        if (coinsEarned > 0L) "$baseMsg +$coinsEarned moedas Zuppy!"
+                        else baseMsg
                     )
                 }
                 .onFailure { emitMessage("Erro ao criar publicação.") }
@@ -804,6 +855,9 @@ class ZuppyViewModel(
             repository.toggleLikePost(post, currentProfile)
                 .onSuccess { liked ->
                     _likedPostIds.value = if (liked) _likedPostIds.value + post.id else _likedPostIds.value - post.id
+                    if (liked && post.authorId != currentUserId) {
+                        awardEngagementReward("LIKE", post.id, post.authorId)
+                    }
                 }
         }
     }
@@ -812,7 +866,120 @@ class ZuppyViewModel(
         if (text.isBlank()) return
         viewModelScope.launch {
             repository.addPostComment(post, currentProfile, text)
+                .onSuccess {
+                    if (post.authorId != currentUserId) {
+                        awardEngagementReward("COMMENT", post.id, post.authorId)
+                    }
+                }
                 .onFailure { emitMessage("Erro ao enviar comentário.") }
+        }
+    }
+
+    private val trackedWatchRewardPostIds = mutableSetOf<String>()
+
+    fun recordPostWatchReward(post: Post) {
+        if (post.id.isBlank() || post.authorId == currentUserId) return
+        if (!trackedWatchRewardPostIds.add(post.id)) return
+        awardEngagementReward("WATCH", post.id, post.authorId)
+    }
+
+    private var shownIneligibleHintThisSession = false
+
+    fun computeRewardsEligibility(
+        config: MonetizationConfig = monetizationConfigState.value
+    ): RewardsEligibilityStatus {
+        val uid = currentUserId
+        val windowDays = config.minEngagedDaysWindow.coerceIn(1, 90)
+        val cutoffMs = System.currentTimeMillis() - (windowDays * 86_400_000L)
+        val declaredAge = myMonetizationAccountState.value?.declaredAge ?: 0
+        val minAgeReq = config.minAgeYears.coerceAtLeast(18)
+        val ageOk = !config.requireAge18ForRewards || declaredAge >= minAgeReq
+
+        val postsCount = (feedPostsState.value as? UiState.Success)?.data.orEmpty()
+            .count { it.authorId == uid && (it.createdAt?.toDate()?.time ?: 0L) >= cutoffMs }
+        val storiesCount = (storiesState.value as? UiState.Success)?.data.orEmpty()
+            .count { it.authorId == uid && (it.createdAt?.toDate()?.time ?: 0L) >= cutoffMs }
+        val reelsCount = (reelsState.value as? UiState.Success)?.data.orEmpty()
+            .count { it.authorId == uid && (it.createdAt?.toDate()?.time ?: 0L) >= cutoffMs }
+        val followsCount = (followsState.value as? UiState.Success)?.data.orEmpty()
+            .count { it.followerId == uid }
+        val engagementEventsCount = myEngagementRewardsState.value
+            .count { (it.createdAt?.toDate()?.time ?: 0L) >= cutoffMs }
+
+        val totalActions = postsCount + storiesCount + reelsCount + followsCount + engagementEventsCount
+        val required = config.minEngagedActionsLast30Days.coerceAtLeast(0)
+        return RewardsEligibilityStatus(
+            ageOk = ageOk,
+            declaredAge = declaredAge,
+            minAgeRequired = minAgeReq,
+            engagedLast30DaysOk = totalActions >= required,
+            engagedActionsCount = totalActions,
+            requiredActionsCount = required,
+            windowDays = windowDays,
+            postsCount = postsCount,
+            storiesCount = storiesCount,
+            reelsCount = reelsCount,
+            followsCount = followsCount,
+            engagementEventsCount = engagementEventsCount
+        )
+    }
+
+    fun confirmRewardsAge(declaredAge: Int, birthDateDeclared: String) {
+        val repo = monetizationRepository ?: return
+        val followersCount = (followsState.value as? UiState.Success)?.data.orEmpty()
+            .count { it.targetId == currentUserId }.toLong()
+        viewModelScope.launch {
+            repo.saveDeclaredAge(
+                profile = currentProfile,
+                existingAccount = myMonetizationAccountState.value,
+                declaredAge = declaredAge,
+                birthDateDeclared = birthDateDeclared,
+                followersCount = followersCount
+            ).onSuccess {
+                val msg = if (declaredAge >= monetizationConfigState.value.minAgeYears.coerceAtLeast(18)) {
+                    "Idade confirmada ($declaredAge anos)!"
+                } else {
+                    "Idade salva ($declaredAge anos). É preciso ter 18+ para ganhar em reais."
+                }
+                emitMessage(msg)
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Não foi possível salvar a idade.")
+            }
+        }
+    }
+
+    private fun awardEngagementReward(actionType: String, targetId: String, authorId: String) {
+        val repo = monetizationRepository ?: return
+        val cfg = monetizationConfigState.value
+        val eligibility = computeRewardsEligibility(cfg)
+        if (!eligibility.allEligible) {
+            if (actionType != "WATCH" && !shownIneligibleHintThisSession) {
+                shownIneligibleHintThisSession = true
+                emitMessage("Para ganhar em reais é necessário ter 18+ anos e conta engajada nos últimos ${eligibility.windowDays} dias.")
+            }
+            return
+        }
+        val todayKey = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+        val todayCredited = myEngagementRewardsState.value
+            .filter { it.dayKey == todayKey && it.status == "CREDITED" }
+            .sumOf { it.amountCents }
+        viewModelScope.launch(Dispatchers.IO) {
+            val credited = repo.recordEngagementReward(
+                actionType = actionType,
+                targetId = targetId,
+                authorId = authorId,
+                config = cfg,
+                todayCreditedSoFarCents = todayCredited,
+                isEligibleForRewards = true
+            )
+            if (credited > 0L) {
+                val label = when (actionType) {
+                    "LIKE" -> "pela curtida"
+                    "COMMENT" -> "pelo comentário"
+                    else -> "por assistir"
+                }
+                emitMessage("+${MonetizationFormatting.formatCentsBrl(credited)} $label!")
+            }
         }
     }
 
@@ -2044,6 +2211,21 @@ class ZuppyViewModel(
             .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val myEngagementRewardsState: StateFlow<List<EngagementRewardEvent>> =
+        (monetizationRepository?.observeMyEngagementRewards(currentUserId) ?: flowOf(emptyList()))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val adminEngagementRewardsState: StateFlow<List<EngagementRewardEvent>> =
+        _isAdmin.flatMapLatest { admin ->
+            if (!admin || monetizationRepository == null) flowOf(emptyList())
+            else monetizationRepository.observeAllEngagementRewardsForAdmin()
+        }
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val adminMonetizationAccountsState: StateFlow<List<CreatorMonetizationAccount>> =
         _isAdmin.flatMapLatest { admin ->
             if (!admin || monetizationRepository == null) flowOf(emptyList())
@@ -2182,6 +2364,9 @@ class ZuppyViewModel(
                 watchSeconds = watchSeconds,
                 config = monetizationConfigState.value
             )
+            if (video.authorId != currentUserId && watchSeconds >= monetizationConfigState.value.minWatchSeconds) {
+                awardEngagementReward("WATCH", video.id, video.authorId)
+            }
         }
     }
 
@@ -2332,6 +2517,599 @@ class ZuppyViewModel(
                     emitMessage(if (approve) "Recurso aprovado e monetização reativada." else "Recurso recusado.")
                 }
                 .onFailure { emitMessage(it.message ?: "Erro ao revisar recurso.") }
+        }
+    }
+
+    // --- Paid Features: Zuppy Premium, Coins, Gifts, Creator Subs, Ads, Promotions, Receipts, Monthly Pool ---
+
+    val paidEconomyConfigState: StateFlow<PaidEconomyConfig> =
+        (paidRepository?.observeEconomyConfig() ?: flowOf(PaidEconomyConfig()))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(PaidEconomyConfig()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PaidEconomyConfig())
+
+    val myPremiumState: StateFlow<UserPremiumSubscription?> =
+        (paidRepository?.observeMyPremium(currentUserId) ?: flowOf(null))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(null) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val myWalletState: StateFlow<UserWallet?> =
+        (paidRepository?.observeMyWallet(currentUserId) ?: flowOf(null))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(null) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val myReceiptsState: StateFlow<List<PurchaseReceipt>> =
+        (paidRepository?.observeMyReceipts(currentUserId) ?: flowOf(emptyList()))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val myCreatorSubscriptionsState: StateFlow<List<CreatorSubscription>> =
+        (paidRepository?.observeMyCreatorSubscriptions(currentUserId) ?: flowOf(emptyList()))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val myReceivedGiftsState: StateFlow<List<GiftTransaction>> =
+        (paidRepository?.observeMyReceivedGifts(currentUserId) ?: flowOf(emptyList()))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val sponsoredAdsState: StateFlow<List<SponsoredAd>> =
+        (paidRepository?.observeActiveSponsoredAds() ?: flowOf(emptyList()))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val latestCreatorPoolState: StateFlow<CreatorPoolSnapshot?> =
+        (paidRepository?.observeLatestCreatorPool() ?: flowOf(null))
+            .flowOn(Dispatchers.Default)
+            .catch { emit(null) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val adminReceiptsState: StateFlow<List<PurchaseReceipt>> =
+        _isAdmin.flatMapLatest { admin ->
+            if (!admin || paidRepository == null) flowOf(emptyList())
+            else paidRepository.observeAllReceiptsForAdmin()
+        }
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val adminPromotionOrdersState: StateFlow<List<PostPromotionOrder>> =
+        _isAdmin.flatMapLatest { admin ->
+            if (!admin || paidRepository == null) flowOf(emptyList())
+            else paidRepository.observeAllPromotionOrdersForAdmin()
+        }
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val adminPremiumSubsState: StateFlow<List<UserPremiumSubscription>> =
+        _isAdmin.flatMapLatest { admin ->
+            if (!admin || paidRepository == null) flowOf(emptyList())
+            else paidRepository.observeAllPremiumSubsForAdmin()
+        }
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val adminGiftsState: StateFlow<List<GiftTransaction>> =
+        _isAdmin.flatMapLatest { admin ->
+            if (!admin || paidRepository == null) flowOf(emptyList())
+            else paidRepository.observeAllGiftsForAdmin()
+        }
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val adminCreatorSubsState: StateFlow<List<CreatorSubscription>> =
+        _isAdmin.flatMapLatest { admin ->
+            if (!admin || paidRepository == null) flowOf(emptyList())
+            else paidRepository.observeAllCreatorSubsForAdmin()
+        }
+            .flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val trackedAdImpressions = mutableSetOf<String>()
+
+    fun subscribeZuppyPremium(parentalPin: String? = null, onDone: (Boolean) -> Unit = {}) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.subscribePremium(currentProfile, paidEconomyConfigState.value, myWalletState.value, parentalPin)
+                .onSuccess {
+                    emitMessage("Zuppy Premium ativado! Recibo disponível no histórico.")
+                    kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(true) }
+                }
+                .onFailure {
+                    emitMessage(it.message ?: "Não foi possível ativar o Zuppy Premium.")
+                    kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(false) }
+                }
+        }
+    }
+
+    fun updatePremiumPersonalization(
+        selectedTheme: String,
+        selectedAppIcon: String,
+        profileAccentHex: String,
+        profileTagline: String
+    ) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.updatePremiumPersonalization(selectedTheme, selectedAppIcon, profileAccentHex, profileTagline)
+                .onSuccess { emitMessage("Personalização Premium salva!") }
+                .onFailure { emitMessage(it.message ?: "Erro ao salvar personalização.") }
+        }
+    }
+
+    fun cancelZuppyPremium() {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.cancelPremiumSubscription()
+                .onSuccess { emitMessage("Assinatura Zuppy Premium cancelada sem cobranças futuras.") }
+                .onFailure { emitMessage(it.message ?: "Erro ao cancelar assinatura.") }
+        }
+    }
+
+    fun buyZuppyCoins(
+        coins: Long,
+        priceCents: Long,
+        packName: String,
+        parentalPin: String? = null,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.buyCoinPack(currentProfile, myWalletState.value, coins, priceCents, packName, parentalPin)
+                .onSuccess {
+                    emitMessage("+$coins moedas adicionadas! Recibo registrado.")
+                    kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(true) }
+                }
+                .onFailure {
+                    emitMessage(it.message ?: "Erro ao adquirir moedas.")
+                    kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(false) }
+                }
+        }
+    }
+
+    fun sendVirtualGift(
+        recipientId: String,
+        recipientName: String,
+        targetType: String,
+        targetId: String,
+        gift: VirtualGiftItem,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.sendVirtualGift(
+                sender = currentProfile,
+                senderWallet = myWalletState.value,
+                recipientId = recipientId,
+                recipientName = recipientName,
+                targetType = targetType,
+                targetId = targetId,
+                gift = gift,
+                config = paidEconomyConfigState.value
+            ).onSuccess {
+                emitMessage("${gift.emoji} Presente enviado para $recipientName!")
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(true) }
+            }.onFailure {
+                emitMessage(it.message ?: "Não foi possível enviar o presente.")
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(false) }
+            }
+        }
+    }
+
+    fun subscribeToCreator(creator: UserProfile, parentalPin: String? = null, onDone: (Boolean) -> Unit = {}) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.subscribeToCreator(
+                subscriber = currentProfile,
+                wallet = myWalletState.value,
+                creator = creator,
+                config = paidEconomyConfigState.value,
+                parentalPin = parentalPin
+            ).onSuccess {
+                emitMessage("Você entrou no Clube de @${creator.handle.ifBlank { creator.displayName }}!")
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(true) }
+            }.onFailure {
+                emitMessage(it.message ?: "Não foi possível assinar este criador.")
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(false) }
+            }
+        }
+    }
+
+    fun cancelCreatorSub(subId: String) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.cancelCreatorSubscription(subId)
+                .onSuccess { emitMessage("Assinatura de criador cancelada.") }
+                .onFailure { emitMessage(it.message ?: "Erro ao cancelar assinatura.") }
+        }
+    }
+
+    fun submitPaidPromotionOrder(
+        post: Post,
+        label: String,
+        objective: String,
+        accountType: String,
+        durationHours: Int,
+        parentalPin: String? = null,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.createPostPromotionOrder(
+                owner = currentProfile,
+                wallet = myWalletState.value,
+                post = post,
+                label = label,
+                objective = objective,
+                accountType = accountType,
+                durationHours = durationHours,
+                config = paidEconomyConfigState.value,
+                parentalPin = parentalPin
+            ).onSuccess {
+                emitMessage("Promoção enviada para revisão da equipe! Recibo gerado.")
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(true) }
+            }.onFailure {
+                emitMessage(it.message ?: "Não foi possível promover a publicação.")
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(false) }
+            }
+        }
+    }
+
+    fun saveParentalControls(
+        enabled: Boolean,
+        newPin: String?,
+        monthlyLimitCents: Long,
+        blockMinorPurchases: Boolean
+    ) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.saveParentalControls(myWalletState.value, enabled, newPin, monthlyLimitCents, blockMinorPurchases)
+                .onSuccess { emitMessage("Controle parental salvo com segurança!") }
+                .onFailure { emitMessage(it.message ?: "Erro ao salvar controle parental.") }
+        }
+    }
+
+    fun requestPurchaseRefund(receipt: PurchaseReceipt, reason: String) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.requestRefund(receipt, reason)
+                .onSuccess { emitMessage("Pedido de reembolso enviado para análise.") }
+                .onFailure { emitMessage(it.message ?: "Erro ao solicitar reembolso.") }
+        }
+    }
+
+    fun trackAdImpression(adId: String) {
+        if (adId.isBlank() || !trackedAdImpressions.add(adId)) return
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) { repo.recordAdImpression(adId) }
+    }
+
+    fun trackAdClick(adId: String) {
+        if (adId.isBlank()) return
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) { repo.recordAdClick(adId) }
+    }
+
+    // --- Admin Paid Economy Actions ---
+
+    fun adminSaveEconomyConfig(config: PaidEconomyConfig) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminSaveEconomyConfig(currentProfile, config)
+                .onSuccess { emitMessage("Preços e regras da economia Zuppy salvos!") }
+                .onFailure { emitMessage(it.message ?: "Erro ao salvar configurações.") }
+        }
+    }
+
+    fun adminSaveSponsoredAd(ad: SponsoredAd) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminSaveSponsoredAd(currentProfile, ad)
+                .onSuccess { emitMessage("Anúncio salvo com sucesso!") }
+                .onFailure { emitMessage(it.message ?: "Erro ao salvar anúncio.") }
+        }
+    }
+
+    fun adminToggleAdStatus(adId: String, newStatus: String) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminToggleAdStatus(adId, newStatus)
+                .onSuccess { emitMessage("Anúncio atualizado para ${PaidFormatting.receiptStatusLabel(newStatus)}.") }
+                .onFailure { emitMessage(it.message ?: "Erro ao atualizar anúncio.") }
+        }
+    }
+
+    fun adminDeleteAd(adId: String) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminDeleteAd(adId)
+                .onSuccess { emitMessage("Anúncio removido.") }
+                .onFailure { emitMessage(it.message ?: "Erro ao remover anúncio.") }
+        }
+    }
+
+    fun adminProcessRefund(receipt: PurchaseReceipt, approve: Boolean, note: String) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminProcessRefund(receipt, approve, note)
+                .onSuccess { emitMessage(if (approve) "Reembolso aprovado." else "Reembolso recusado.") }
+                .onFailure { emitMessage(it.message ?: "Erro ao processar reembolso.") }
+        }
+    }
+
+    fun adminUpdatePromotionOrderStatus(orderId: String, newStatus: String, note: String) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminUpdatePromotionOrderStatus(orderId, newStatus, note)
+                .onSuccess { emitMessage("Promoção atualizada para ${PaidFormatting.receiptStatusLabel(newStatus)}.") }
+                .onFailure { emitMessage(it.message ?: "Erro ao atualizar promoção.") }
+        }
+    }
+
+    fun adminPublishMonthlyCreatorPool(
+        monthKey: String,
+        grossRevenueCents: Long,
+        revenueSharePercent: Int,
+        bonusCents: Long,
+        totalQualifiedViews: Long
+    ) {
+        val repo = paidRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminPublishMonthlyCreatorPool(
+                admin = currentProfile,
+                monthKey = monthKey,
+                grossRevenueCents = grossRevenueCents,
+                revenueSharePercent = revenueSharePercent,
+                bonusCents = bonusCents,
+                totalQualifiedViews = totalQualifiedViews
+            ).onSuccess {
+                emitMessage("Fundo mensal ($monthKey) atualizado!")
+            }.onFailure {
+                emitMessage(it.message ?: "Erro ao atualizar fundo mensal.")
+            }
+        }
+    }
+
+    // --- Zupi IA (Firebase AI Logic + App Check + human-in-the-loop controls) ---
+
+    val aiConfigState: StateFlow<AiPlatformConfig> =
+        (aiRepository?.observeAiConfig() ?: flowOf(AiPlatformConfig()))
+            .flowOn(Dispatchers.IO)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AiPlatformConfig())
+
+    val myAiPrivacyState: StateFlow<UserAiPrivacySettings> =
+        (aiRepository?.observeMyAiPrivacy() ?: flowOf(UserAiPrivacySettings(userId = currentUserId)))
+            .flowOn(Dispatchers.IO)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserAiPrivacySettings(userId = currentUserId))
+
+    val myAiSupportTicketsState: StateFlow<List<AiSupportTicket>> =
+        (aiRepository?.observeSupportTickets(isAdmin = false) ?: flowOf(emptyList()))
+            .flowOn(Dispatchers.IO)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val adminAiDecisionLogsState: StateFlow<List<AiDecisionLog>> = isAdmin
+        .flatMapLatest { admin ->
+            if (!admin || aiRepository == null) flowOf(emptyList())
+            else aiRepository.observeDecisionLogs()
+        }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val adminAiModerationFlagsState: StateFlow<List<AiModerationFlag>> = isAdmin
+        .flatMapLatest { admin ->
+            if (!admin || aiRepository == null) flowOf(emptyList())
+            else aiRepository.observeModerationFlags()
+        }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val adminAiSupportTicketsState: StateFlow<List<AiSupportTicket>> = isAdmin
+        .flatMapLatest { admin ->
+            if (!admin || aiRepository == null) flowOf(emptyList())
+            else aiRepository.observeSupportTickets(isAdmin = true)
+        }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun zupiGenerateCreative(
+        kind: ZupiCreativeKind,
+        topic: String,
+        tone: String,
+        onResult: (Result<ZupiCreativeDraft>) -> Unit
+    ) {
+        val repo = aiRepository ?: run {
+            onResult(Result.failure(IllegalStateException("Zupi IA indisponível no momento.")))
+            return
+        }
+        viewModelScope.launch {
+            val res = repo.generateCreative(
+                config = aiConfigState.value,
+                privacy = myAiPrivacyState.value,
+                kind = kind,
+                topic = topic,
+                tone = tone,
+                userHandle = currentProfile.handle
+            )
+            onResult(res)
+        }
+    }
+
+    fun askZupiSupport(
+        question: String,
+        history: List<Pair<String, String>>,
+        onResult: (Result<AiSupportReply>) -> Unit
+    ) {
+        val repo = aiRepository ?: run {
+            onResult(Result.failure(IllegalStateException("Suporte inteligente indisponível.")))
+            return
+        }
+        viewModelScope.launch {
+            val res = repo.askSupport(
+                config = aiConfigState.value,
+                privacy = myAiPrivacyState.value,
+                question = question,
+                history = history,
+                userHandle = currentProfile.handle
+            )
+            onResult(res)
+        }
+    }
+
+    fun escalateAiSupportToHuman(
+        question: String,
+        aiDraftReply: String,
+        reason: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val repo = aiRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = repo.escalateSupportToHuman(
+                userName = currentProfile.displayName,
+                userHandle = currentProfile.handle,
+                question = question,
+                aiDraftReply = aiDraftReply,
+                reason = reason
+            )
+            viewModelScope.launch(Dispatchers.Main) { onResult(res) }
+        }
+    }
+
+    fun translateTextWithAi(
+        originalText: String,
+        targetLanguage: String? = null,
+        onResult: (Result<AiTextResult>) -> Unit
+    ) {
+        val repo = aiRepository ?: run {
+            onResult(Result.failure(IllegalStateException("Tradução IA indisponível.")))
+            return
+        }
+        val lang = targetLanguage ?: myAiPrivacyState.value.preferredLanguage.ifBlank { "Português" }
+        viewModelScope.launch {
+            val res = repo.translateText(
+                config = aiConfigState.value,
+                privacy = myAiPrivacyState.value,
+                originalText = originalText,
+                targetLanguage = lang,
+                userHandle = currentProfile.handle
+            )
+            onResult(res)
+        }
+    }
+
+    fun describePhotoWithAi(
+        bitmap: Bitmap,
+        extraContext: String,
+        onResult: (Result<AiTextResult>) -> Unit
+    ) {
+        val repo = aiRepository ?: run {
+            onResult(Result.failure(IllegalStateException("Descrição de fotos indisponível.")))
+            return
+        }
+        viewModelScope.launch {
+            val res = repo.describePhoto(
+                config = aiConfigState.value,
+                privacy = myAiPrivacyState.value,
+                bitmap = bitmap,
+                extraContext = extraContext,
+                userHandle = currentProfile.handle
+            )
+            onResult(res)
+        }
+    }
+
+    fun generateVideoCaptionsWithAi(
+        contextText: String,
+        musicInfo: String,
+        coverBitmap: Bitmap?,
+        onResult: (Result<AiTextResult>) -> Unit
+    ) {
+        val repo = aiRepository ?: run {
+            onResult(Result.failure(IllegalStateException("Legendas automáticas indisponíveis.")))
+            return
+        }
+        viewModelScope.launch {
+            val res = repo.generateVideoCaptions(
+                config = aiConfigState.value,
+                privacy = myAiPrivacyState.value,
+                contextText = contextText,
+                musicInfo = musicInfo,
+                coverBitmap = coverBitmap,
+                userHandle = currentProfile.handle
+            )
+            onResult(res)
+        }
+    }
+
+    fun scanContentForHumanReview(
+        contentType: String,
+        contentId: String,
+        authorId: String,
+        authorHandle: String,
+        textToAnalyze: String,
+        onResult: (Result<AiModerationResult>) -> Unit
+    ) {
+        val repo = aiRepository ?: return
+        viewModelScope.launch {
+            val res = repo.scanAndFlagForHumanReview(
+                config = aiConfigState.value,
+                privacy = myAiPrivacyState.value,
+                contentType = contentType,
+                contentId = contentId,
+                authorId = authorId,
+                authorHandle = authorHandle,
+                textToAnalyze = textToAnalyze,
+                userHandle = currentProfile.handle
+            )
+            onResult(res)
+        }
+    }
+
+    fun saveAiPrivacy(
+        allowPrivateMessagesTraining: Boolean,
+        allowAiSuggestionsLabel: Boolean,
+        preferredLanguage: String
+    ) {
+        val repo = aiRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.savePrivacySettings(allowPrivateMessagesTraining, allowAiSuggestionsLabel, preferredLanguage)
+                .onSuccess { emitMessage("Preferências de privacidade de IA salvas!") }
+                .onFailure { emitMessage(it.message ?: "Erro ao salvar preferências.") }
+        }
+    }
+
+    fun adminSaveAiConfig(config: AiPlatformConfig) {
+        val repo = aiRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminSaveAiConfig(config, currentProfile.displayName)
+                .onSuccess { emitMessage("Configurações de IA atualizadas!") }
+                .onFailure { emitMessage(it.message ?: "Erro ao salvar configurações de IA.") }
+        }
+    }
+
+    fun adminReviewAiFlag(flagId: String, status: String, notes: String) {
+        val repo = aiRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminReviewModerationFlag(flagId, status, notes, currentProfile.displayName)
+                .onSuccess { emitMessage("Revisão humana registrada.") }
+                .onFailure { emitMessage(it.message ?: "Erro ao revisar sinalização.") }
+        }
+    }
+
+    fun adminReplyAiSupportTicket(ticketId: String, reply: String, status: String) {
+        val repo = aiRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.adminReplySupportTicket(ticketId, reply, status, currentProfile.displayName)
+                .onSuccess { emitMessage("Resposta salva no chamado!") }
+                .onFailure { emitMessage(it.message ?: "Erro ao responder chamado.") }
         }
     }
 
